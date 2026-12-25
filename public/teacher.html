@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NetLab - สรุปสำหรับผู้สอน</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23232463'/%3E%3Cpath d='M9 23V9l14 14V9' fill='none' stroke='%23ffd58a' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/teacher.css">
+</head>
+<body class="teacher">
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M9 23V9l14 14V9"/><circle cx="9" cy="23" r="3"/><circle cx="9" cy="9" r="3"/><circle cx="23" cy="23" r="3"/><circle cx="23" cy="9" r="3"/></svg>
+      <strong>NetLab</strong>
+    </div>
+    <span class="for-teacher">สำหรับผู้สอน</span>
+    <nav class="file-actions teacher-tabs" id="teacher-tabs" aria-label="ส่วนของหน้า" hidden>
+      <button type="button" data-tab="board">ความคืบหน้า</button>
+      <button type="button" data-tab="stuck">จุดที่ติด</button>
+      <button type="button" data-tab="due">กำหนดส่ง</button>
+      <button type="button" data-tab="lessons">โจทย์</button>
+      <button type="button" data-tab="rooms">ห้อง</button>
+      <button type="button" data-tab="backup">สำรองข้อมูล</button>
+    </nav>
+    <nav class="file-actions" id="teacher-actions" hidden>
+      <button type="button" id="t-refresh">อัปเดต</button>
+      <button type="button" id="t-csv">ส่งออก CSV</button>
+      <button type="button" id="t-password">เปลี่ยนรหัส</button>
+      <button type="button" id="t-logout">ออก</button>
+    </nav>
+  </header>
+
+  <main>
+    <section class="gate" id="gate" hidden>
+      <h2 id="gate-title"></h2>
+      <p class="muted" id="gate-text"></p>
+      <form id="gate-form">
+        <label for="gate-password">รหัสผู้สอน</label>
+        <input type="password" id="gate-password" maxlength="200" autocomplete="current-password" required>
+        <button type="submit" class="primary" id="gate-submit"></button>
+        <button type="button" id="gate-cancel" hidden>ยกเลิก</button>
+      </form>
+      <p class="form-error" id="gate-error" role="alert"></p>
+    </section>
+
+    <section class="board" id="board" hidden>
+      <div class="board-head">
+        <div>
+          <p id="summary"></p>
+          <p class="muted legend">✓ ผ่าน, ช้า = ผ่านหลังกำหนด, ตัวเลข = ตรวจแล้วยังไม่ผ่านกี่ครั้ง, ○ = เปิดบทแล้วแต่ยังไม่กดตรวจ</p>
+        </div>
+        <input type="search" id="search" placeholder="ค้นหาชื่อ" aria-label="ค้นหาชื่อผู้เรียน" autocomplete="off">
+      </div>
+      <div class="board-scroll">
+        <table>
+          <thead><tr id="head"></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <p class="muted" id="board-empty" hidden></p>
+      </div>
+    </section>
+
+    <section class="board" id="stuck" hidden>
+      <div class="board-head">
+        <h2>ข้อที่ผู้เรียนยังไม่ผ่าน</h2>
+        <p class="muted">จากการกดตรวจครั้งล่าสุดของแต่ละคน เฉพาะผู้เรียนที่ใส่ชื่อ</p>
+      </div>
+      <div class="board-scroll">
+        <table>
+          <thead><tr><th class="who">บท</th><th>ข้อที่ยังไม่ผ่าน</th><th>จำนวนคน</th><th>ใครบ้าง</th></tr></thead>
+          <tbody id="s-rows"></tbody>
+        </table>
+        <p class="muted" id="s-empty" hidden>ตอนนี้ไม่มีใครติดอยู่ รายการจะขึ้นเมื่อผู้เรียนกด “ตรวจคำตอบ” แล้วยังไม่ผ่าน</p>
+      </div>
+    </section>
+
+    <section class="board" id="due" hidden>
+      <div class="board-head">
+        <div>
+          <h2>คะแนนและกำหนดส่ง</h2>
+          <p class="muted">บทที่คะแนนเป็น 0 และไม่มีกำหนดส่ง จะไม่นับในคะแนนรวม</p>
+        </div>
+        <div class="room-tools">
+          <span class="muted" id="d-state" role="status"></span>
+          <button type="button" id="d-undo" disabled>ทิ้งที่แก้</button>
+          <button type="button" class="primary" id="d-save" disabled>บันทึก</button>
+        </div>
+      </div>
+      <div class="board-scroll">
+        <table>
+          <thead><tr><th class="who">บท</th><th>คะแนนเต็ม</th><th>กำหนดส่ง</th><th>ส่งช้าได้กี่ %</th></tr></thead>
+          <tbody id="d-rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel" id="lessons" hidden>
+      <div class="lesson-side">
+        <div class="board-head"><h2>โจทย์ของผู้สอน</h2><button type="button" id="l-new">สร้างโจทย์ใหม่</button></div>
+        <div id="l-list"></div>
+      </div>
+      <form id="l-form" novalidate>
+        <h2 id="l-heading"></h2>
+        <label for="l-title">ชื่อโจทย์</label>
+        <input id="l-title" maxlength="80" autocomplete="off">
+        <label for="l-goal">สิ่งที่ต้องทำ</label>
+        <textarea id="l-goal" rows="3" maxlength="500"></textarea>
+        <label for="l-hints">คำใบ้ (บรรทัดละข้อ ไม่เกิน 6 ข้อ)</label>
+        <textarea id="l-hints" rows="3"></textarea>
+        <label for="l-lab">แล็บเริ่มต้น</label>
+        <select id="l-lab"></select>
+        <p class="muted">สร้างแล็บในหน้า NetLab แล้วกด “บันทึก / เปิด” เพื่อให้ขึ้นในรายการนี้</p>
+        <h3>เงื่อนไขที่ต้องผ่าน</h3>
+        <ol id="l-checks"></ol>
+        <button type="button" id="l-add">เพิ่มเงื่อนไข</button>
+        <p class="form-error" id="l-error" role="alert"></p>
+        <button type="submit" class="primary" id="l-save">บันทึกโจทย์</button>
+      </form>
+    </section>
+
+    <section class="board" id="rooms" hidden>
+      <form class="assign" id="a-form">
+        <h2>แจกโจทย์</h2>
+        <div class="assign-row">
+          <label>โจทย์ <select id="a-lesson"></select></label>
+          <label>สร้างห้องใหม่ <input id="a-new" placeholder="เช่น กลุ่ม 1, กลุ่ม 2" autocomplete="off"></label>
+          <button type="submit" class="primary" id="a-send">แจกโจทย์</button>
+        </div>
+        <p class="muted">ติ๊กห้องในตารางที่ต้องการแจก หรือพิมพ์ชื่อห้องใหม่ คั่นด้วยจุลภาค</p>
+        <p id="a-result" role="status"></p>
+      </form>
+      <div class="board-head">
+        <h2>ห้องที่ทำแล็บร่วมกัน</h2>
+        <div class="room-tools">
+          <label for="r-lesson">ตรวจกับ</label>
+          <select id="r-lesson"></select>
+          <button type="button" class="primary" id="r-check">ตรวจทุกห้อง</button>
+        </div>
+      </div>
+      <div class="board-scroll">
+        <table>
+          <thead><tr><th class="who">ห้อง</th><th>คนในห้อง</th><th>บทที่ทำอยู่</th><th>อุปกรณ์</th><th>ผลตรวจ</th><th></th></tr></thead>
+          <tbody id="r-rows"></tbody>
+        </table>
+        <p class="muted" id="r-empty" hidden>ยังไม่มีห้อง ห้องจะขึ้นเมื่อมีคนกด “ทำร่วมกัน” ในหน้า NetLab</p>
+      </div>
+    </section>
+
+    <section class="board backup" id="backup" hidden>
+      <div>
+        <h2>สำรองข้อมูลทั้งหมด</h2>
+        <p id="b-counts"></p>
+        <p class="muted">ได้ไฟล์ .zip หนึ่งไฟล์ มีชื่อและคะแนนผู้เรียนอยู่ข้างใน ควรเก็บในที่ปลอดภัย รหัสผู้สอนไม่อยู่ในไฟล์นี้</p>
+        <button type="button" class="primary" id="b-save">ดาวน์โหลดไฟล์สำรอง</button>
+      </div>
+      <div>
+        <h2>กู้คืนจากไฟล์สำรอง</h2>
+        <p class="muted">ข้อมูลที่ชื่อเดียวกันจะถูกแทนที่ด้วยของในไฟล์ ข้อมูลอื่นยังอยู่ครบ ระบบทำสำเนาของปัจจุบันไว้ที่ data/backups บนเครื่องเซิร์ฟเวอร์ก่อนทุกครั้ง</p>
+        <div class="assign-row">
+          <input type="file" id="b-file" accept=".zip,application/zip" aria-label="ไฟล์สำรอง">
+          <button type="button" id="b-restore" disabled>กู้คืน</button>
+        </div>
+      </div>
+      <p id="b-result" role="status"></p>
+    </section>
+    <p class="muted" id="status" role="status" hidden></p>
+  </main>
+
+  <dialog id="detail" class="dialog">
+    <header><h3 id="detail-title"></h3><button type="button" class="dialog-close" id="detail-close" aria-label="ปิด">×</button></header>
+    <div class="dialog-body" id="detail-body"></div>
+  </dialog>
+
+  <script src="js/engine.js"></script>
+  <script src="js/ipv6.js"></script>
+  <script src="js/devices.js"></script>
+  <script src="js/collab.js"></script>
+  <script src="js/console.js"></script>
+  <script src="js/cli.js"></script>
+  <script src="js/lessons.js"></script>
+  <script src="js/faults.js"></script>
+  <script src="js/teacher.js"></script>
+</body>
+</html>

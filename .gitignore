@@ -1,0 +1,11 @@
+# learner data, teacher password hash, saved labs
+data/
+# old versions and internal notes
+backup/
+AI_MEMORY.md
+# local files
+push-github.bat
+__pycache__/
+*.pyc
+.env
+_to_delete/

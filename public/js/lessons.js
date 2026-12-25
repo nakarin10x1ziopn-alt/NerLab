@@ -1,0 +1,1053 @@
+/*
+ * NetLab Lessons
+ * โจทย์แต่ละบท: แล็บเริ่มต้น เป้าหมาย คำใบ้ และตัวตรวจคำตอบ
+ * ตัวตรวจทำงานบนสำเนาของแล็บ จึงไม่กระทบสิ่งที่ผู้เรียนกำลังทำอยู่
+ */
+'use strict';
+
+(function () {
+  const NL = window.NL;
+  const MASK = '255.255.255.0';
+
+  /* ---------- ตัวช่วยสร้างแล็บ ---------- */
+  const host = (type) => (id, name, x, y, ip, gateway, extra) => ({ id, type, name, x, y, ip: ip || '', mask: MASK, gateway: gateway || '', ...extra });
+  const pc = host('pc');
+  const server = host('server');
+  const laptop = host('laptop');
+  const box = (type, id, name, x, y, extra) => ({ id, type, name, x, y, ...extra });
+  const wire = (a, portA, b, portB) => ({ id: `${a}.${portA}-${b}.${portB}`, a: { dev: a, port: portA }, b: { dev: b, port: portB } });
+  const lan = (ip, extra) => ({ ip, mask: MASK, ...extra });
+
+  /* ---------- ตัวช่วยตรวจคำตอบ ---------- */
+  class Checker {
+    constructor(net) {
+      this.source = net;
+      this.net = new NL.Network();
+      this.net.load(JSON.parse(JSON.stringify(net.toJSON())));
+      this.net.standby = new Map(net.standby); // ตัวหลักของ Gateway สำรองตามที่ผู้เรียนเห็นอยู่
+      this.net.refresh();
+      this.sim = new NL.Simulator(this.net);
+    }
+
+    find(id) {
+      const wanted = id.toLowerCase();
+      return this.net.devices.get(id) || [...this.net.devices.values()].find((d) => d.name.toLowerCase() === wanted) || null;
+    }
+
+    all(type) {
+      return [...this.net.devices.values()].filter((d) => d.type === type);
+    }
+
+    /** Ping จริงในสำเนา  target เป็น id อุปกรณ์ หรือ IP หรือชื่อ DNS */
+    async reach(from, target) {
+      const a = this.find(from);
+      const b = this.find(target);
+      if (!a || !a.ip || (b && !b.ip)) return false;
+      const found = b ? { ip: b.ip } : await this.sim.resolveName(a, target);
+      if (!found.ip) return false;
+      return (await this.sim.pingOnce(a, found.ip, 1, 'check' + Math.random())).ok;
+    }
+
+    /** รอให้เฟรมที่ยังวิ่งอยู่หมดก่อน เพราะเฟรมที่วนซ้ำจะยังวิ่งต่อหลัง Ping สำเร็จแล้ว */
+    async settle() {
+      while (this.sim.hasWork()) await this.sim.flush();
+      return true;
+    }
+
+    async reachAll(pairs) {
+      for (const [a, b] of pairs) if (!(await this.reach(a, b))) return false;
+      return true;
+    }
+
+    /** ต้องมีครบทุกเครื่องและ Ping ไม่ถึงกันเลย */
+    async blocked(pairs) {
+      for (const [a, b] of pairs) {
+        const from = this.find(a);
+        const to = this.find(b);
+        if (!from || !to || !from.ip || !to.ip || (await this.reach(a, b))) return false;
+      }
+      return true;
+    }
+
+    /** เปิดหน้าเว็บจริงในสำเนา */
+    async opensHttps(from, name) {
+      const a = this.find(from);
+      return Boolean(a && (await this.sim.httpGet(a, name, NL.HTTPS_PORT, true)).ok);
+    }
+
+    /** Ping ด้วยที่อยู่ IPv6 ที่ใช้ข้ามวงได้ */
+    async reach6(from, target) {
+      const a = this.find(from);
+      const b = this.find(target);
+      if (!a || !b || !b.v6now || !b.v6now.addr) return false;
+      return (await this.sim.pingOnce(a, b.v6now.addr, 1, 'check' + Math.random())).ok;
+    }
+
+    /** Ping ไปหา IP โดยตรง ใช้ได้ทั้ง IPv4 และ IPv6 */
+    async pings(from, ip) {
+      const a = this.find(from);
+      return Boolean(a && (await this.sim.pingOnce(a, ip, 1, 'check' + Math.random())).ok);
+    }
+
+    /** เปิดเว็บด้วยชื่อหรือ IP ตามที่ผู้ใช้พิมพ์ */
+    async fetches(from, target, port) {
+      const a = this.find(from);
+      return Boolean(a && (await this.sim.httpGet(a, target, port)).ok);
+    }
+
+    async opens(from, target, port) {
+      const a = this.find(from);
+      const b = this.find(target);
+      return Boolean(a && b && b.ip && (await this.sim.httpGet(a, b.ip, port)).ok);
+    }
+
+    /** รีบูต Router และ Switch ทุกตัวในสำเนา ค่าที่ไม่ได้บันทึกลง startup-config จะหาย */
+    async reboot() {
+      for (const dev of [...this.net.devices.values()]) if (dev.type === 'router' || dev.type === 'switch') await NL.Cli.reload(this.net, dev);
+      return true;
+    }
+
+    saved(id) {
+      const dev = this.find(id);
+      return Boolean(dev && dev.startup !== undefined && NL.Cli.savedState(dev) === 'saved');
+    }
+
+    /** ได้ที่อยู่ IPv6 จาก DHCPv6 */
+    leased6(id) {
+      const dev = this.find(id);
+      return Boolean(dev && dev.v6 && dev.v6.mode === 'dhcp' && dev.v6.lease);
+    }
+
+    /** ขอ IP ใหม่ในสำเนา แล้วคืน IP ของ Server ที่ให้มา */
+    async renewFrom(id) {
+      const dev = this.find(id);
+      if (!dev || !dev.dhcp) return '';
+      return (await this.sim.dhcpRequest(dev)) === 'ok' ? dev.dhcpServer : '';
+    }
+
+    keepsIp(ips) {
+      return Object.entries(ips).every(([id, ip]) => this.find(id) && this.find(id).ip === ip);
+    }
+
+    /** ทางเข้าออกของ Router ที่ใช้ IP นี้ */
+    iface(id, ip) {
+      const dev = this.find(id);
+      return (dev && this.net.ifaces(dev).find((x) => x.ip === ip)) || null;
+    }
+
+    /** IP ของ Router ตัวถัดไปที่ใช้ไปหาเครื่องปลายทาง */
+    nextHop(id, target) {
+      const [dev, to] = [this.find(id), this.find(target)];
+      const route = dev && to && to.ip ? this.net.routeTo(dev, to.ip) : null;
+      return route ? route.nextHop : '';
+    }
+
+    /** ปิดพอร์ตที่ IP ขึ้นต้นตามที่ระบุ (จำลองสายขาด) */
+    portOff(id, prefix) {
+      const dev = this.find(id);
+      if (!dev) return;
+      for (const port of dev.ports) if (port.ip && port.ip.startsWith(prefix)) port.off = true;
+      this.net.updateDevice(dev.id, {});
+    }
+
+    /** บทบาทในกลุ่ม Gateway สำรองที่ใช้ IP ร่วมนี้ */
+    standbyRole(id, ip) {
+      const dev = this.find(id);
+      const iface = dev && this.net.ifaces(dev).find((x) => x.standby && x.standby.ip === ip);
+      return iface ? this.net.standby.get(dev.id + '|' + iface.key).role : '';
+    }
+
+    leased(id) {
+      const dev = this.find(id);
+      return Boolean(dev && dev.dhcp && dev.ip && dev.dhcpServer);
+    }
+  }
+
+  /* ---------- บทเรียน ---------- */
+  const LESSONS = [
+    {
+      id: 'first-lan',
+      title: 'ต่อ LAN วงแรก',
+      goal: 'ต่อ PC ทั้งสองเครื่องเข้ากับ Switch ตั้ง IP ให้อยู่วงเดียวกัน แล้วทำให้ Ping หากันได้',
+      hints: ['เลือก “เดินสาย” แล้วคลิก PC0 ตามด้วย Switch0 ทำแบบเดียวกันกับ PC1', 'ดับเบิลคลิก PC เพื่อตั้ง IP เช่น 192.168.1.1 และ 192.168.1.2 โดยใช้ Subnet Mask 255.255.255.0'],
+      lab: () => ({
+        devices: [box('switch', 'sw0', 'Switch0', 0, -90), pc('pc0', 'PC0', -160, 100), pc('pc1', 'PC1', 160, 100)],
+        links: [],
+      }),
+      tasks: [
+        ['PC0 และ PC1 ต่อสายแล้ว', (c) => ['pc0', 'pc1'].every((id) => c.find(id) && c.find(id).ports[0].link)],
+        ['ทั้งสองเครื่องมี IP', (c) => ['pc0', 'pc1'].every((id) => c.find(id) && c.find(id).ip)],
+        ['PC0 Ping ไป PC1 ได้', (c) => c.reach('pc0', 'pc1')],
+      ],
+    },
+    {
+      id: 'wrong-subnet',
+      title: 'IP ผิดวง',
+      goal: 'PC1 Ping ใครไม่ได้เลย หาสาเหตุแล้วแก้ที่ PC1 เครื่องเดียว',
+      hints: ['ดู IP ของทั้งสามเครื่อง มีเครื่องหนึ่งที่ตัวเลขชุดที่สามไม่เหมือนเพื่อน', 'เปลี่ยน IP ของ PC1 เป็นเลขที่ยังว่างในวง 192.168.1.x'],
+      lab: () => ({
+        devices: [box('switch', 'sw0', 'Switch0', 0, -90), pc('pc0', 'PC0', -190, 100, '192.168.1.1'), pc('pc1', 'PC1', 0, 100, '192.168.2.2'), pc('pc2', 'PC2', 190, 100, '192.168.1.3')],
+        links: [wire('pc0', 0, 'sw0', 0), wire('pc1', 0, 'sw0', 1), wire('pc2', 0, 'sw0', 2)],
+      }),
+      tasks: [
+        ['ไม่ได้เปลี่ยน IP ของ PC0 และ PC2', (c) => c.keepsIp({ pc0: '192.168.1.1', pc2: '192.168.1.3' })],
+        ['PC1 Ping ไป PC0 และ PC2 ได้', (c) => c.reachAll([['pc1', 'pc0'], ['pc1', 'pc2']])],
+      ],
+    },
+    {
+      id: 'hub-to-switch',
+      title: 'เปลี่ยน Hub เป็น Switch',
+      goal: 'Hub ส่งข้อมูลไปทุกเครื่อง เปลี่ยนไปใช้ Switch แทน โดยทุกเครื่องยังคุยกันได้',
+      hints: ['ใช้ “ลบ” คลิกที่ Hub0 สายที่ต่ออยู่จะหายไปด้วย', 'วาง Switch ใหม่ แล้วเดินสายจาก PC ทุกเครื่องเข้าหา Switch'],
+      lab: () => ({
+        devices: [box('hub', 'hub0', 'Hub0', 0, -90), pc('pc0', 'PC0', -190, 100, '192.168.1.1'), pc('pc1', 'PC1', 0, 100, '192.168.1.2'), pc('pc2', 'PC2', 190, 100, '192.168.1.3')],
+        links: [wire('pc0', 0, 'hub0', 0), wire('pc1', 0, 'hub0', 1), wire('pc2', 0, 'hub0', 2)],
+      }),
+      tasks: [
+        ['ไม่มี Hub เหลืออยู่', (c) => c.all('hub').length === 0],
+        ['มี Switch ในแล็บ', (c) => c.all('switch').length > 0],
+        ['PC ทุกเครื่อง Ping หากันได้', (c) => c.reachAll([['pc0', 'pc1'], ['pc1', 'pc2'], ['pc0', 'pc2']])],
+      ],
+    },
+    {
+      id: 'gateway',
+      title: 'Default Gateway',
+      goal: 'Router ตั้งค่าถูกแล้ว แต่ PC สองวงยังคุยกันไม่ได้ ทำให้ PC0 Ping ไป PC1 ได้',
+      hints: ['เครื่องต้องรู้ว่าจะฝากข้อมูลไว้กับใครเมื่อปลายทางอยู่คนละวง', 'Gateway ของ PC0 คือ 192.168.1.254 ส่วนของ PC1 คือ 192.168.2.254 ต้องตั้งทั้งสองเครื่อง'],
+      lab: () => ({
+        devices: [box('router', 'r0', 'Router0', 0, -90, { ports: [lan('192.168.1.254'), lan('192.168.2.254')] }), pc('pc0', 'PC0', -240, 80, '192.168.1.1'), pc('pc1', 'PC1', 240, 80, '192.168.2.1')],
+        links: [wire('pc0', 0, 'r0', 0), wire('pc1', 0, 'r0', 1)],
+      }),
+      tasks: [
+        ['PC0 และ PC1 ยังอยู่คนละวง', (c) => c.keepsIp({ pc0: '192.168.1.1', pc1: '192.168.2.1' })],
+        ['PC0 Ping ไป PC1 ได้', (c) => c.reach('pc0', 'pc1')],
+      ],
+    },
+    {
+      id: 'static-route',
+      title: 'Static Route',
+      goal: 'Router แต่ละตัวรู้จักเฉพาะวงที่ต่อตรง เพิ่มเส้นทางให้ PC0 กับ PC1 คุยกันได้',
+      hints: ['ข้อมูลต้องไปถึงและกลับมาได้ จึงต้องเพิ่มเส้นทางที่ Router ทั้งสองตัว', 'Router0: วง 192.168.3.0 ไปทาง 10.0.0.2', 'Router1: วง 192.168.1.0 ไปทาง 10.0.0.1'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -400, 80, '192.168.1.1', '192.168.1.254'),
+          box('router', 'r0', 'Router0', -160, -60, { ports: [lan('192.168.1.254'), lan('10.0.0.1')] }),
+          box('router', 'r1', 'Router1', 160, -60, { ports: [lan('10.0.0.2'), lan('192.168.3.254')] }),
+          pc('pc1', 'PC1', 400, 80, '192.168.3.1', '192.168.3.254'),
+        ],
+        links: [wire('pc0', 0, 'r0', 0), wire('r0', 1, 'r1', 0), wire('r1', 1, 'pc1', 0)],
+      }),
+      tasks: [
+        ['Router ทั้งสองตัวมี Static Route', (c) => ['r0', 'r1'].every((id) => c.find(id) && c.find(id).routes.length > 0)],
+        ['PC0 Ping ไป PC1 ได้', (c) => c.reach('pc0', 'pc1')],
+      ],
+    },
+    {
+      id: 'dhcp',
+      title: 'แจก IP ด้วย DHCP',
+      goal: 'เปิด DHCP ที่ Server แล้วให้ PC ทุกเครื่องรับ IP อัตโนมัติ',
+      hints: ['ดับเบิลคลิก Server0 ไปที่แท็บ DHCP เพิ่มช่วงแจก เช่น 192.168.1.100 ถึง 192.168.1.150 แล้วเปิดบริการ', 'ที่ PC เลือก “รับ IP อัตโนมัติ (DHCP)” แล้วกดบันทึก', 'ถ้า PC ได้ IP ขึ้นต้นด้วย 169.254 แปลว่าไม่มี Server ตอบ ให้พิมพ์ ipconfig /renew เพื่อขอใหม่'],
+      lab: () => ({
+        devices: [box('switch', 'sw0', 'Switch0', 0, -60), server('sv0', 'Server0', 0, -220, '192.168.1.10'), pc('pc0', 'PC0', -190, 110), pc('pc1', 'PC1', 0, 110), pc('pc2', 'PC2', 190, 110)],
+        links: [wire('sv0', 0, 'sw0', 7), wire('pc0', 0, 'sw0', 0), wire('pc1', 0, 'sw0', 1), wire('pc2', 0, 'sw0', 2)],
+      }),
+      tasks: [
+        ['Server0 เปิดบริการ DHCP', (c) => Boolean(c.find('sv0') && c.find('sv0').services.dhcp.on)],
+        ['PC ทุกเครื่องได้ IP จาก DHCP', (c) => ['pc0', 'pc1', 'pc2'].every((id) => c.leased(id))],
+        ['PC0 Ping ไป PC2 ได้', (c) => c.reach('pc0', 'pc2')],
+      ],
+    },
+    {
+      id: 'dns',
+      title: 'เรียกด้วยชื่อผ่าน DNS',
+      goal: 'ทำให้ PC0 ใช้คำสั่ง ping web.lab ได้ โดยชื่อนี้ต้องชี้ไปที่ WebServer',
+      hints: ['ที่ DnsServer ไปแท็บ DNS เพิ่มชื่อ web.lab ให้ตรงกับ 192.168.1.20 แล้วเปิดบริการ', 'PC0 ต้องรู้ด้วยว่าจะถามใคร ให้ตั้งช่อง DNS Server เป็น 192.168.1.10'],
+      lab: () => ({
+        devices: [box('switch', 'sw0', 'Switch0', 0, 0), server('sv0', 'DnsServer', -180, -170, '192.168.1.10'), server('sv1', 'WebServer', 180, -170, '192.168.1.20'), pc('pc0', 'PC0', 0, 170, '192.168.1.1')],
+        links: [wire('sv0', 0, 'sw0', 6), wire('sv1', 0, 'sw0', 7), wire('pc0', 0, 'sw0', 0)],
+      }),
+      tasks: [
+        ['PC0 ตั้ง DNS Server แล้ว', (c) => Boolean(c.find('pc0') && c.find('pc0').dns)],
+        ['web.lab ชี้ไปที่ WebServer', async (c) => {
+          const [from, web] = [c.find('pc0'), c.find('sv1')];
+          return Boolean(from && web && web.ip && (await c.sim.resolveName(from, 'web.lab')).ip === web.ip);
+        }],
+        ['PC0 ping web.lab ได้', (c) => c.reach('pc0', 'web.lab')],
+      ],
+    },
+    {
+      id: 'vlan',
+      title: 'แยกแผนกด้วย VLAN',
+      goal: 'ทุกเครื่องอยู่บน Switch ตัวเดียวกัน แยก Sales1 กับ Sales2 ออกจาก HR1 กับ HR2 โดยไม่ย้ายสายและไม่เปลี่ยน IP',
+      hints: ['ดับเบิลคลิก Switch0 แล้วดูว่าพอร์ตไหนต่อกับเครื่องไหน', 'ตั้งพอร์ตของ Sales เป็น VLAN 10 และพอร์ตของ HR เป็น VLAN 20'],
+      lab: () => ({
+        devices: [box('switch', 'sw0', 'Switch0', 0, -90), pc('s1', 'Sales1', -270, 100, '192.168.1.1'), pc('s2', 'Sales2', -90, 100, '192.168.1.2'), pc('h1', 'HR1', 90, 100, '192.168.1.3'), pc('h2', 'HR2', 270, 100, '192.168.1.4')],
+        links: ['s1', 's2', 'h1', 'h2'].map((id, i) => wire(id, 0, 'sw0', i)),
+      }),
+      tasks: [
+        ['IP และสายของทุกเครื่องยังอยู่ครบ', (c) => c.keepsIp({ s1: '192.168.1.1', s2: '192.168.1.2', h1: '192.168.1.3', h2: '192.168.1.4' }) && ['s1', 's2', 'h1', 'h2'].every((id) => c.find(id).ports[0].link)],
+        ['เครื่องในแผนกเดียวกัน Ping หากันได้', (c) => c.reachAll([['s1', 's2'], ['h1', 'h2']])],
+        ['เครื่องต่างแผนก Ping หากันไม่ได้', (c) => c.blocked([['s1', 'h1'], ['s2', 'h2']])],
+      ],
+    },
+    {
+      id: 'stp',
+      title: 'กันสายวนด้วย STP',
+      goal: 'Switch สามตัวต่อกันเป็นวงเพื่อให้มีสายสำรอง แต่ข้อมูลวนไม่รู้จบ แก้โดยไม่ถอดสายออก',
+      hints: ['ลอง Ping ดูก่อน จะเห็นเฟรมวนไปเรื่อย ๆ', 'ดับเบิลคลิก Switch แล้วเปิด STP ให้ครบทั้งสามตัว จะมีไฟสีส้มขึ้นที่พอร์ตซึ่งถูกปิดไว้'],
+      lab: () => ({
+        devices: [
+          box('switch', 'sw0', 'Switch0', 0, -170, { stp: false }), box('switch', 'sw1', 'Switch1', -200, 60, { stp: false }), box('switch', 'sw2', 'Switch2', 200, 60, { stp: false }),
+          pc('pc0', 'PC0', -340, 210, '192.168.1.1'), pc('pc1', 'PC1', 340, 210, '192.168.1.2'),
+        ],
+        links: [wire('sw0', 0, 'sw1', 0), wire('sw1', 1, 'sw2', 1), wire('sw2', 0, 'sw0', 1), wire('pc0', 0, 'sw1', 7), wire('pc1', 0, 'sw2', 7)],
+      }),
+      tasks: [
+        ['สายระหว่าง Switch ยังครบ 3 เส้น', (c) => [...c.net.links.values()].filter((l) => [l.a, l.b].every((e) => c.net.devices.get(e.dev).type === 'switch')).length >= 3],
+        ['Switch ทุกตัวเปิด STP', (c) => c.all('switch').length >= 3 && c.all('switch').every((d) => d.stp)],
+        ['PC0 Ping ไป PC1 ได้โดยไม่มีเฟรมวน', async (c) => (await c.reach('pc0', 'pc1')) && (await c.settle()) && !c.sim.loopWarned],
+      ],
+    },
+    {
+      id: 'acl',
+      title: 'จำกัดสิทธิ์ด้วย ACL',
+      goal: 'วง Guest ต้องเข้าถึง Server ไม่ได้ แต่ Staff ยังเข้าได้ตามปกติ และ Guest ยังคุยกับ Staff ได้',
+      hints: ['ดับเบิลคลิก Router0 ไปที่แท็บ ACL', 'เพิ่มกฎห้าม: ต้นทาง 192.168.2.0/24 ปลายทาง 192.168.3.0/24', 'กฎสุดท้ายต้องเป็นอนุญาต ไม่งั้นทุกอย่างจะถูกปิดหมด'],
+      lab: () => ({
+        devices: [
+          box('router', 'r0', 'Router0', 0, -20, { ports: [lan('192.168.1.254'), lan('192.168.2.254'), lan('192.168.3.254')] }),
+          pc('staff', 'Staff', -270, 150, '192.168.1.1', '192.168.1.254'), pc('guest', 'Guest', 270, 150, '192.168.2.1', '192.168.2.254'), server('sv0', 'Server0', 0, -210, '192.168.3.10', '192.168.3.254'),
+        ],
+        links: [wire('staff', 0, 'r0', 0), wire('guest', 0, 'r0', 1), wire('sv0', 0, 'r0', 2)],
+      }),
+      tasks: [
+        ['Staff Ping ไป Server0 ได้', (c) => c.reach('staff', 'sv0')],
+        ['Guest Ping ไป Server0 ไม่ได้ เพราะ ACL', async (c) => (await c.blocked([['guest', 'sv0']])) && c.all('router').some((d) => d.acl.length > 0)],
+        ['Guest Ping ไป Staff ได้', (c) => c.reach('guest', 'staff')],
+      ],
+    },
+    {
+      id: 'nat',
+      title: 'ออกอินเทอร์เน็ตด้วย NAT',
+      goal: 'Router ของ ISP ไม่รู้จัก IP ภายในบ้าน ตั้ง NAT ที่ HomeRouter ให้ PC0 Ping ไป WebServer ได้',
+      hints: ['ข้อมูลไปถึง WebServer แล้ว แต่ ISP ไม่รู้ว่าจะส่งกลับไปที่ 192.168.1.1 ทางไหน', 'ที่ HomeRouter ตั้ง NAT ของ lan1 เป็น Inside และ lan2 เป็น Outside'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -420, 90, '192.168.1.1', '192.168.1.254'),
+          box('router', 'r0', 'HomeRouter', -170, -50, { ports: [lan('192.168.1.254'), lan('203.0.113.2')], routes: [{ dest: '0.0.0.0', mask: '0.0.0.0', via: '203.0.113.1' }] }),
+          box('router', 'r1', 'ISP', 170, -50, { ports: [lan('203.0.113.1'), lan('198.51.100.1')] }),
+          server('sv0', 'WebServer', 420, 90, '198.51.100.10', '198.51.100.1'),
+        ],
+        links: [wire('pc0', 0, 'r0', 0), wire('r0', 1, 'r1', 0), wire('r1', 1, 'sv0', 0)],
+      }),
+      tasks: [
+        ['ไม่ได้เพิ่มเส้นทางเข้าบ้านที่ ISP', (c) => Boolean(c.find('r1') && c.find('r1').routes.length === 0)],
+        ['PC0 ยังใช้ IP ภายใน', (c) => c.keepsIp({ pc0: '192.168.1.1' })],
+        ['PC0 Ping ไป WebServer ได้', (c) => c.reach('pc0', 'sv0')],
+      ],
+    },
+    {
+      id: 'wifi',
+      title: 'ต่อ Wi-Fi',
+      goal: 'เชื่อม Laptop0 เข้ากับ Wi-Fi ของ AP0 แล้ว Ping ไป Server0 ให้ได้',
+      hints: ['Laptop ต้องอยู่ในวงสัญญาณของ AP คลิกที่ AP0 เพื่อดูระยะ แล้วลาก Laptop0 เข้ามา', 'ดับเบิลคลิก AP0 เพื่อดู SSID และรหัสผ่าน แล้วใส่ให้ตรงกันที่ Laptop0', 'Server0 แจก IP ให้อยู่แล้ว เมื่อต่อ Wi-Fi ได้ Laptop จะขอ IP เอง'],
+      lab: () => ({
+        devices: [
+          box('switch', 'sw0', 'Switch0', -160, -60), box('ap', 'ap0', 'AP0', 60, -60, { ssid: 'Office', password: 'netlab1234' }),
+          server('sv0', 'Server0', -160, -220, '192.168.1.10', '', { services: { dhcp: { on: true, pools: [{ start: '192.168.1.100', end: '192.168.1.150', mask: MASK, gateway: '', dns: '' }] } } }),
+          laptop('lt0', 'Laptop0', 400, 130, '', '', { dhcp: true }),
+        ],
+        links: [wire('sv0', 0, 'sw0', 7), wire('ap0', 0, 'sw0', 0)],
+      }),
+      tasks: [
+        ['Laptop0 ต่อ Wi-Fi แล้ว', (c) => Boolean(c.find('lt0') && c.find('lt0').ports[0].link)],
+        ['Wi-Fi ของ AP0 ยังมีรหัสผ่าน', (c) => Boolean(c.find('ap0') && c.find('ap0').password)],
+        ['Laptop0 Ping ไป Server0 ได้', (c) => c.reach('lt0', 'sv0')],
+      ],
+    },
+    {
+      id: 'router-on-a-stick',
+      title: 'Router สายเดียว หลาย VLAN',
+      goal: 'Sales อยู่ VLAN 10 และ HR อยู่ VLAN 20 ทำให้สองแผนกคุยกันผ่าน Router ได้ โดยใช้สายจาก Router ไป Switch แค่เส้นเดียว',
+      hints: ['พอร์ต p8 ของ Switch0 ที่ต่อกับ Router ต้องเป็น Trunk จึงจะส่งหลาย VLAN ในสายเดียวได้', 'ที่ Router0 ไปแท็บ Sub-interface เพิ่ม lan1 VLAN 10 เป็น 192.168.10.254 และ VLAN 20 เป็น 192.168.20.254', 'PC ตั้ง Gateway ไว้ให้แล้ว ไม่ต้องแก้'],
+      lab: () => ({
+        devices: [
+          box('router', 'r0', 'Router0', 0, -220), box('switch', 'sw0', 'Switch0', 0, -40, { ports: [{ vlan: 10 }, { vlan: 20 }] }),
+          pc('s1', 'Sales1', -190, 130, '192.168.10.1', '192.168.10.254'), pc('h1', 'HR1', 190, 130, '192.168.20.1', '192.168.20.254'),
+        ],
+        links: [wire('r0', 0, 'sw0', 7), wire('s1', 0, 'sw0', 0), wire('h1', 0, 'sw0', 1)],
+      }),
+      tasks: [
+        ['Router ใช้สายแค่เส้นเดียว', (c) => Boolean(c.find('r0') && c.find('r0').ports.filter((p) => p.link).length === 1)],
+        ['Sales1 กับ HR1 ยังอยู่คนละ VLAN', (c) => {
+          const vlanOf = (id) => {
+            const peer = c.find(id) && c.net.peer(c.find(id).id, 0);
+            return peer && peer.dev.type === 'switch' && peer.dev.ports[peer.port].mode === 'access' ? peer.dev.ports[peer.port].vlan : null;
+          };
+          return Boolean(vlanOf('s1') && vlanOf('h1') && vlanOf('s1') !== vlanOf('h1'));
+        }],
+        ['Sales1 Ping ไป HR1 ได้', (c) => c.reach('s1', 'h1')],
+      ],
+    },
+    {
+      id: 'stateful-acl',
+      title: 'ACL ที่จำการสนทนา',
+      goal: 'พนักงานต้องเรียก Server ข้างนอกได้ แต่ข้างนอกต้องเริ่มติดต่อเข้ามาหาพนักงานไม่ได้ กฎสุดท้ายต้องเป็น “ห้าม”',
+      hints: ['ตอนนี้ขาไปผ่านแล้ว แต่คำตอบขากลับโดนกฎสุดท้ายทิ้ง คลิกดูแถวที่ถูกทิ้งได้', 'อย่าเพิ่มกฎอนุญาตขากลับทั้งวง เพราะข้างนอกจะเริ่มติดต่อเข้ามาได้ด้วย', 'ที่ Router0 แท็บ ACL เปิด “จำการสนทนา”'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'Staff', -260, 90, '192.168.1.1', '192.168.1.254'), server('sv0', 'OutServer', 260, 90, '203.0.113.10', '203.0.113.1'),
+          box('router', 'r0', 'Router0', 0, -80, {
+            ports: [lan('192.168.1.254'), lan('203.0.113.1')],
+            aclDefault: 'deny',
+            acl: [{ action: 'permit', proto: 'any', port: -1, src: '192.168.1.0', srcMask: MASK, dst: '0.0.0.0', dstMask: '0.0.0.0' }],
+          }),
+        ],
+        links: [wire('pc0', 0, 'r0', 0), wire('r0', 1, 'sv0', 0)],
+      }),
+      tasks: [
+        ['กฎสุดท้ายยังเป็น “ห้าม”', (c) => Boolean(c.find('r0') && c.find('r0').aclDefault === 'deny')],
+        ['Staff Ping ไป OutServer ได้', (c) => c.reach('pc0', 'sv0')],
+        ['OutServer เริ่ม Ping เข้ามาหา Staff ไม่ได้', (c) => c.blocked([['sv0', 'pc0']])],
+      ],
+    },
+    {
+      id: 'port-forward',
+      title: 'เปิดเว็บในบ้านให้คนนอกเข้า',
+      goal: 'HomeWeb เปิดเว็บที่พอร์ต 80 อยู่ในบ้าน ทำให้ Visitor เปิด http://203.0.113.2:8080 แล้วเห็นเว็บนี้',
+      hints: ['คนนอกรู้จักแค่ IP ภายนอกของ HomeRouter ไม่รู้จัก 192.168.1.10', 'ที่ HomeRouter แท็บ NAT เพิ่ม Port Forwarding: พอร์ตภายนอก 8080 ไปที่ 192.168.1.10 พอร์ต 80', 'ทดสอบเองได้ที่ Command Prompt ของ Visitor: curl http://203.0.113.2:8080'],
+      lab: () => ({
+        devices: [
+          server('sv0', 'HomeWeb', -270, 90, '192.168.1.10', '192.168.1.254', { services: { web: { on: true, port: 80, title: 'เว็บของบ้านเรา' } } }),
+          box('router', 'r0', 'HomeRouter', 0, -70, { ports: [lan('192.168.1.254', { nat: 'inside' }), lan('203.0.113.2', { nat: 'outside' })] }),
+          pc('pc0', 'Visitor', 270, 90, '203.0.113.50'),
+        ],
+        links: [wire('sv0', 0, 'r0', 0), wire('r0', 1, 'pc0', 0)],
+      }),
+      tasks: [
+        ['Visitor ไม่ได้ตั้งเส้นทางเข้าบ้านเอง', (c) => Boolean(c.find('pc0') && !c.find('pc0').gateway)],
+        ['Visitor เปิด http://203.0.113.2:8080 ได้', async (c) => {
+          const from = c.find('pc0');
+          return Boolean(from && (await c.sim.httpGet(from, '203.0.113.2', 8080)).ok);
+        }],
+      ],
+    },
+    {
+      id: 'tcp-refused-or-silent',
+      title: 'พอร์ตปิด หรือไม่มีคำตอบ',
+      goal: 'PC0 เปิดเว็บพอร์ต 80 ของ WebA และ WebB ไม่ได้ทั้งคู่ แต่เสียคนละแบบ ใช้ curl ดูอาการแล้วแก้ให้ตรงจุด',
+      hints: [
+        'ที่ PC0 พิมพ์ curl http://192.168.2.10 และ curl http://192.168.2.11 แล้วเทียบข้อความ',
+        '“ปฏิเสธการเชื่อมต่อ” คือได้ RST กลับมา แปลว่าไปถึงเครื่องแล้วแต่ไม่มีบริการที่พอร์ตนั้น ให้ดูพอร์ตของบริการเว็บที่ WebA',
+        '“หมดเวลา” คือ SYN หายไปกลางทาง ให้ดู ACL ของ Router0 ว่ากฎข้อไหนทิ้ง HTTP',
+      ],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -340, 60, '192.168.1.1', '192.168.1.254'),
+          box('router', 'r0', 'Router0', -110, -60, {
+            ports: [lan('192.168.1.254'), lan('192.168.2.254')],
+            aclSilent: true,
+            acl: ['icmp', 'http'].map((proto) => ({ action: 'deny', proto, port: -1, src: '0.0.0.0', srcMask: '0.0.0.0', dst: '192.168.2.11', dstMask: '255.255.255.255' })),
+          }),
+          box('switch', 'sw0', 'Switch0', 120, -60),
+          server('sv0', 'WebA', 320, -160, '192.168.2.10', '192.168.2.254', { services: { web: { on: true, port: 8080, title: 'เว็บของ WebA' } } }),
+          server('sv1', 'WebB', 320, 90, '192.168.2.11', '192.168.2.254', { services: { web: { on: true, port: 80, title: 'เว็บของ WebB' } } }),
+        ],
+        links: [wire('pc0', 0, 'r0', 0), wire('r0', 1, 'sw0', 7), wire('sw0', 0, 'sv0', 0), wire('sw0', 1, 'sv1', 0)],
+      }),
+      tasks: [
+        ['PC0 เปิดเว็บ WebA ที่พอร์ต 80 ได้', (c) => c.opens('pc0', 'sv0', 80)],
+        ['PC0 เปิดเว็บ WebB ที่พอร์ต 80 ได้', (c) => c.opens('pc0', 'sv1', 80)],
+        ['PC0 ยัง Ping ไป WebB ไม่ได้ตามเดิม', (c) => c.blocked([['pc0', 'sv1']])],
+      ],
+    },
+    {
+      id: 'rip',
+      title: 'ให้ Router แลกเส้นทางด้วย RIP',
+      goal: 'มี Router 3 ตัวต่อกันเป็นแถว ทำให้ PC0 กับ PC1 คุยกันได้ โดยไม่เขียน Static Route เลย',
+      hints: ['ดับเบิลคลิก Router ไปที่แท็บ “ตาราง Routing” แล้วเลือก RIP', 'ต้องเปิดให้ครบทุกตัว ตัวที่ไม่เปิดจะไม่ฟังและไม่ส่งต่อ', 'ดูที่ตาราง: เส้นทางที่มาจาก RIP จะบอกจำนวน Router ที่ต้องผ่าน'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -430, 110, '192.168.1.1', '192.168.1.254'),
+          box('router', 'r0', 'Router0', -250, -60, { ports: [lan('192.168.1.254'), lan('10.0.1.1')] }),
+          box('router', 'r1', 'Router1', 0, -60, { ports: [lan('10.0.1.2'), lan('10.0.2.1')] }),
+          box('router', 'r2', 'Router2', 250, -60, { ports: [lan('10.0.2.2'), lan('192.168.3.254')] }),
+          pc('pc1', 'PC1', 430, 110, '192.168.3.1', '192.168.3.254'),
+        ],
+        links: [wire('pc0', 0, 'r0', 0), wire('r0', 1, 'r1', 0), wire('r1', 1, 'r2', 0), wire('r2', 1, 'pc1', 0)],
+      }),
+      tasks: [
+        ['ไม่มี Static Route', (c) => c.all('router').length >= 3 && c.all('router').every((d) => d.routes.length === 0)],
+        ['Router ทุกตัวใช้ RIP', (c) => c.all('router').length >= 3 && c.all('router').every((d) => d.routing === 'rip')],
+        ['PC0 Ping ไป PC1 ได้', (c) => c.reach('pc0', 'pc1')],
+      ],
+    },
+    {
+      id: 'ospf-cost',
+      title: 'เลือกทางด้วย Cost ของ OSPF',
+      goal: 'สายตรงระหว่าง Router0 กับ Router1 ช้ามาก ให้ข้อมูลอ้อมผ่าน Router2 ทั้งขาไปและขากลับ แต่ถ้า Router2 ล่มต้องกลับมาใช้สายตรงได้เอง',
+      hints: ['OSPF รวม Cost ของทุกพอร์ตขาออกตลอดทาง แล้วเลือกทางที่รวมน้อยที่สุด', 'ตอนนี้ทุกพอร์ต Cost 10 ทางตรงจึงถูกกว่า เพิ่ม Cost ของสายตรงในแท็บ “ตั้งค่า” ของ Router', 'ขาไปดู Cost ที่ Router0 lan2 ขากลับดูที่ Router1 lan2 จึงต้องแก้ทั้งสองฝั่ง และอย่าถอดสายตรงออก'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -400, 110, '192.168.1.1', '192.168.1.254'),
+          box('router', 'r0', 'Router0', -200, 40, { routing: 'ospf', ports: [lan('192.168.1.254'), lan('10.0.1.1'), lan('10.0.2.1')] }),
+          box('router', 'r1', 'Router1', 200, 40, { routing: 'ospf', ports: [lan('192.168.3.254'), lan('10.0.1.2'), lan('10.0.3.1')] }),
+          box('router', 'r2', 'Router2', 0, -170, { routing: 'ospf', ports: [lan('10.0.2.2'), lan('10.0.3.2')] }),
+          pc('pc1', 'PC1', 400, 110, '192.168.3.1', '192.168.3.254'),
+        ],
+        links: [wire('pc0', 0, 'r0', 0), wire('r0', 1, 'r1', 1), wire('r0', 2, 'r2', 0), wire('r2', 1, 'r1', 2), wire('r1', 0, 'pc1', 0)],
+      }),
+      tasks: [
+        ['Router ทุกตัวใช้ OSPF และไม่มี Static Route', (c) => c.all('router').length >= 3 && c.all('router').every((d) => d.routing === 'ospf' && d.routes.length === 0)],
+        ['ทั้งขาไปและขากลับผ่าน Router2', (c) => {
+          const ips = c.find('r2') ? c.net.ipsOf(c.find('r2')) : [];
+          const passes = (router, target) => {
+            const hop = c.find(router) && c.find(target) && c.find(target).ip && c.net.routeTo(c.find(router), c.find(target).ip);
+            return Boolean(hop && ips.includes(hop.nextHop));
+          };
+          return passes('r0', 'pc1') && passes('r1', 'pc0');
+        }],
+        ['ถ้า Router2 ล่ม PC0 ยัง Ping ไป PC1 ได้', async (c) => {
+          if (!c.find('r2')) return false;
+          c.net.removeDevice(c.find('r2').id);
+          return c.reach('pc0', 'pc1');
+        }],
+      ],
+    },
+    {
+      id: 'https-cert',
+      title: 'เปิดเว็บแบบ HTTPS',
+      goal: 'ทำให้ PC0 เปิด https://shop.lab ได้ โดยใบรับรองต้องตรงกับชื่อเว็บ',
+      hints: ['ลอง curl http://shop.lab ก่อน จะเห็นว่าใช้ได้ แต่ข้อมูลไม่ได้เข้ารหัส', 'ที่ Server0 แท็บ “เว็บ” เปิด HTTPS แล้วลอง curl https://shop.lab อีกครั้ง', 'ถ้าขึ้นว่าใบรับรองเป็นของชื่ออื่น ให้แก้ “ชื่อในใบรับรอง” เป็น shop.lab'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -260, 70, '192.168.1.1', '', { dns: '192.168.1.10' }), box('switch', 'sw0', 'Switch0', 0, -60),
+          server('sv0', 'Server0', 260, 70, '192.168.1.10', '', {
+            services: { dns: { on: true, records: [{ name: 'shop.lab', ip: '192.168.1.10' }] }, web: { on: true, port: 80, https: false, cert: 'old-shop.lab', title: 'ร้านค้าตัวอย่าง' } },
+          }),
+        ],
+        links: [wire('pc0', 0, 'sw0', 0), wire('sv0', 0, 'sw0', 1)],
+      }),
+      tasks: [
+        ['Server0 เปิด HTTPS แล้ว', (c) => Boolean(c.find('sv0') && c.find('sv0').services.web.on && c.find('sv0').services.web.https)],
+        ['PC0 เปิด https://shop.lab ได้', (c) => c.opensHttps('pc0', 'shop.lab')],
+      ],
+    },
+    {
+      id: 'ipv6-slaac',
+      title: 'IPv6 ตั้งที่อยู่เองได้',
+      goal: 'Router0 แจก Prefix 2001:db8:1::/64 อยู่แล้ว ทำให้ PC0 และ PC1 รับที่อยู่อัตโนมัติ แล้ว Ping หากันด้วย IPv6',
+      hints: ['ดับเบิลคลิก PC ไปที่แท็บ IPv6 แล้วเลือก “รับอัตโนมัติจาก Router (SLAAC)”', 'ที่อยู่ที่ได้มาจาก Prefix ของ Router ต่อกับเลขที่สร้างจาก MAC จึงไม่ซ้ำกันโดยไม่ต้องมี DHCP Server'],
+      lab: () => ({
+        devices: [
+          box('router', 'r0', 'Router0', 0, -210, { ports: [{ ip6: '2001:db8:1::1', prefix6: 64 }] }), box('switch', 'sw0', 'Switch0', 0, -40),
+          pc('pc0', 'PC0', -190, 130), pc('pc1', 'PC1', 190, 130),
+        ],
+        links: [wire('r0', 0, 'sw0', 7), wire('pc0', 0, 'sw0', 0), wire('pc1', 0, 'sw0', 1)],
+      }),
+      tasks: [
+        ['PC ทั้งสองได้ที่อยู่อัตโนมัติ', (c) => ['pc0', 'pc1'].every((id) => c.find(id) && c.find(id).v6.mode === 'auto' && c.find(id).v6now.addr)],
+        ['PC0 Ping ไป PC1 ด้วย IPv6 ได้', (c) => c.reach6('pc0', 'pc1')],
+      ],
+    },
+    {
+      id: 'ipv6-route',
+      title: 'IPv6 ข้าม Router',
+      goal: 'PC ทั้งสองมีที่อยู่ IPv6 แล้วแต่คุยข้ามวงไม่ได้ เพิ่มเส้นทาง IPv6 ให้ Router ทั้งสองตัว',
+      hints: ['Router รู้จักแค่วงที่ต่อตรง ดูได้ที่แท็บ IPv6 ของ Router', 'ที่ Router0 เพิ่มวง 2001:db8:3::/64 ไปทาง 2001:db8:12::2', 'ขากลับต้องมีด้วย: ที่ Router1 เพิ่มวง 2001:db8:1::/64 ไปทาง 2001:db8:12::1'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -430, 110, '', '', { v6: { mode: 'auto' } }),
+          box('router', 'r0', 'Router0', -170, -60, { ports: [{ ip6: '2001:db8:1::1', prefix6: 64 }, { ip6: '2001:db8:12::1', prefix6: 64 }] }),
+          box('router', 'r1', 'Router1', 170, -60, { ports: [{ ip6: '2001:db8:12::2', prefix6: 64 }, { ip6: '2001:db8:3::1', prefix6: 64 }] }),
+          pc('pc1', 'PC1', 430, 110, '', '', { v6: { mode: 'auto' } }),
+        ],
+        links: [wire('pc0', 0, 'r0', 0), wire('r0', 1, 'r1', 0), wire('r1', 1, 'pc1', 0)],
+      }),
+      tasks: [
+        ['PC ทั้งสองยังรับที่อยู่อัตโนมัติ', (c) => ['pc0', 'pc1'].every((id) => c.find(id) && c.find(id).v6.mode === 'auto' && c.find(id).v6now.addr)],
+        ['PC0 Ping ไป PC1 ด้วย IPv6 ได้', (c) => c.reach6('pc0', 'pc1')],
+      ],
+    },
+    {
+      id: 'port-security',
+      title: 'เปิดพอร์ตและ Port Security',
+      goal: 'พอร์ตของ PC1 ถูกปิดไว้ ให้เปิดใช้ แล้วตั้งพอร์ต p3 ของ Switch0 ให้รับเฉพาะ PC2 เครื่องอื่นที่มาต่อ Hub0 ต้องใช้ไม่ได้',
+      hints: [
+        'ดับเบิลคลิก Switch0 ดูว่าพอร์ตไหนไม่ได้ติ๊ก “เปิด” ไฟบนสายของพอร์ตนั้นเป็นสีแดง',
+        'แท็บ Port Security เปิดที่ p3 จำนวนสูงสุด 1 แล้วใส่ MAC ของ PC2 (ดูด้วย ipconfig /all ที่ PC2) หรือติ๊ก “จำถาวร” แล้ว Ping จาก PC2 เป็นเครื่องแรก',
+      ],
+      lab: () => ({
+        devices: [
+          box('switch', 'sw0', 'Switch0', -40, -120, { ports: [{}, { off: true }] }),
+          box('hub', 'hub0', 'Hub0', 190, 0),
+          pc('pc0', 'PC0', -260, 60, '192.168.1.1'), pc('pc1', 'PC1', -90, 140, '192.168.1.2'),
+          pc('pc2', 'PC2', 100, 160, '192.168.1.3'), pc('visitor', 'Visitor', 290, 160, '192.168.1.99'),
+        ],
+        links: [wire('pc0', 0, 'sw0', 0), wire('pc1', 0, 'sw0', 1), wire('hub0', 7, 'sw0', 2), wire('pc2', 0, 'hub0', 0), wire('visitor', 0, 'hub0', 1)],
+      }),
+      tasks: [
+        ['PC1 Ping ไป PC0 ได้', (c) => c.reach('pc1', 'pc0')],
+        ['PC2 Ping ไป PC0 ได้', (c) => c.reach('pc2', 'pc0')],
+        ['Visitor Ping ไป PC0 ไม่ได้', (c) => c.blocked([['visitor', 'pc0']])],
+        ['พอร์ต p3 เปิด Port Security โดย PC2 และ Visitor ยังต่อผ่าน Hub0', (c) => Boolean(
+          c.find('sw0') && c.find('sw0').ports[2].secure.on && c.net.isUp(c.find('sw0').ports[2]) &&
+          ['pc2', 'visitor'].every((id) => c.find(id) && c.net.peer(id, 0) && c.net.peer(id, 0).dev.id === 'hub0')
+        )],
+      ],
+    },
+    {
+      id: 'trunk-vlans',
+      title: 'VLAN ที่ผ่าน Trunk',
+      goal: 'ให้ Trunk ระหว่าง Switch ส่งเฉพาะ VLAN 10 และ 20 ทั้งสองฝั่ง โดย Guest (VLAN 30) ข้ามไปหากันไม่ได้ และใช้ Native VLAN 99 ให้ตรงกัน',
+      hints: ['ดับเบิลคลิก Switch แล้วดูพอร์ต p8 ช่อง “VLAN ที่ผ่าน” และ “Native” ตอนนี้ฝั่ง Switch0 ไม่ยอมให้ VLAN 20 ผ่าน', 'ตั้ง p8 ของทั้งสองตัวเหมือนกัน: VLAN ที่ผ่าน 10,20 และ Native 99'],
+      lab: () => {
+        const ports = (trunk) => [{ vlan: 10 }, { vlan: 20 }, { vlan: 30 }, {}, {}, {}, {}, { mode: 'trunk', ...trunk }];
+        return {
+          devices: [
+            box('switch', 'sw0', 'Switch0', -200, -100, { ports: ports({ allowed: '10,30' }) }), box('switch', 'sw1', 'Switch1', 200, -100, { ports: ports({}) }),
+            pc('s1', 'Sales1', -330, 80, '192.168.10.1'), pc('h1', 'HR1', -200, 140, '192.168.20.1'), pc('g1', 'Guest1', -70, 80, '192.168.30.1'),
+            pc('s2', 'Sales2', 70, 80, '192.168.10.2'), pc('h2', 'HR2', 200, 140, '192.168.20.2'), pc('g2', 'Guest2', 330, 80, '192.168.30.2'),
+          ],
+          links: [wire('sw0', 7, 'sw1', 7), ...['s', 'h', 'g'].flatMap((id, i) => [wire(id + 1, 0, 'sw0', i), wire(id + 2, 0, 'sw1', i)])],
+        };
+      },
+      tasks: [
+        ['Sales1 Ping ไป Sales2 และ HR1 Ping ไป HR2 ได้', (c) => c.reachAll([['s1', 's2'], ['h1', 'h2']])],
+        ['Guest1 Ping ไป Guest2 ไม่ได้', (c) => c.blocked([['g1', 'g2']])],
+        ['Trunk ทั้งสองฝั่งให้ผ่านเฉพาะ VLAN 10 และ 20', (c) => ['sw0', 'sw1'].every((id) => c.find(id) && c.find(id).ports[7].mode === 'trunk' && c.find(id).ports[7].allowed === '10,20')],
+        ['Native VLAN เป็น 99 ทั้งสองฝั่ง', (c) => ['sw0', 'sw1'].every((id) => c.find(id) && c.find(id).ports[7].native === 99)],
+      ],
+    },
+    {
+      id: 'etherchannel',
+      title: 'EtherChannel',
+      goal: 'Switch ต่อกัน 2 สายแต่ STP ปิดไว้หนึ่งสาย รวมทั้งสองสายเป็น EtherChannel ด้วย LACP ให้ใช้งานได้ทั้งคู่',
+      hints: ['ดับเบิลคลิก Switch แล้วเปิดแท็บ EtherChannel ใส่ p7 และ p8 ไว้กลุ่มเดียวกัน', 'ต้องตั้งทั้ง Switch0 และ Switch1 โดยมีอย่างน้อยหนึ่งฝั่งเป็น LACP Active'],
+      lab: () => ({
+        devices: [box('switch', 'sw0', 'Switch0', -180, -80), box('switch', 'sw1', 'Switch1', 180, -80), pc('pc0', 'PC0', -180, 110, '192.168.1.1'), pc('pc1', 'PC1', 180, 110, '192.168.1.2')],
+        links: [wire('sw0', 6, 'sw1', 6), wire('sw0', 7, 'sw1', 7), wire('pc0', 0, 'sw0', 0), wire('pc1', 0, 'sw1', 0)],
+      }),
+      tasks: [
+        ['รวมสายระหว่าง Switch ได้อย่างน้อย 2 สาย', (c) => ['sw0', 'sw1'].every((id) => c.find(id) && c.find(id).ports.filter((p) => p.bundle && p.bundle.ports.length >= 2).length >= 2)],
+        ['ใช้ LACP ไม่ใช่โหมด On', (c) => ['sw0', 'sw1'].every((id) => c.find(id) && c.find(id).ports.some((p) => p.bundle) && c.find(id).ports.every((p) => !p.bundle || p.lacp !== 'on'))],
+        ['ไม่มีพอร์ตที่ STP ปิดไว้ และ STP ยังเปิดอยู่', (c) => c.all('switch').length >= 2 && c.all('switch').every((d) => d.stp && d.ports.every((p) => p.stp !== 'blocked'))],
+        ['PC0 Ping ไป PC1 ได้', (c) => c.reach('pc0', 'pc1')],
+      ],
+    },
+    {
+      id: 'layer3-switch',
+      title: 'Switch Layer 3',
+      goal: 'ให้ Sales (VLAN 10) และ HR (VLAN 20) คุยข้ามกันได้ด้วย Switch0 ตัวเดียว โดยไม่ใช้ Router',
+      hints: ['ดับเบิลคลิก Switch0 เปิดแท็บ Layer 3 แล้วเปิดใช้งาน', 'ตั้ง IP ให้ vlan10 เป็น 192.168.10.254 และ vlan20 เป็น 192.168.20.254 ตาม Default Gateway ที่ PC ตั้งไว้'],
+      lab: () => ({
+        devices: [
+          box('switch', 'sw0', 'Switch0', 0, -100, { ports: [{ vlan: 10 }, { vlan: 10 }, { vlan: 20 }, { vlan: 20 }] }),
+          pc('s1', 'Sales1', -300, 80, '192.168.10.1', '192.168.10.254'), pc('s2', 'Sales2', -110, 130, '192.168.10.2', '192.168.10.254'),
+          pc('h1', 'HR1', 110, 130, '192.168.20.1', '192.168.20.254'), pc('h2', 'HR2', 300, 80, '192.168.20.2', '192.168.20.254'),
+        ],
+        links: [wire('s1', 0, 'sw0', 0), wire('s2', 0, 'sw0', 1), wire('h1', 0, 'sw0', 2), wire('h2', 0, 'sw0', 3)],
+      }),
+      tasks: [
+        ['Sales1 Ping ไป HR1 และ Sales2 Ping ไป HR2 ได้', (c) => c.reachAll([['s1', 'h1'], ['s2', 'h2']])],
+        ['ไม่มี Router ในแล็บ', (c) => c.all('router').length === 0],
+        ['Sales ยังอยู่ VLAN 10 และ HR ยังอยู่ VLAN 20', (c) => Boolean(c.find('sw0')) && c.keepsIp({ s1: '192.168.10.1', s2: '192.168.10.2', h1: '192.168.20.1', h2: '192.168.20.2' }) &&
+          [['s1', 10], ['s2', 10], ['h1', 20], ['h2', 20]].every(([id, vlan]) => {
+            const peer = c.net.peer(id, 0);
+            return peer && peer.dev.type === 'switch' && peer.dev.ports[peer.port].mode === 'access' && peer.dev.ports[peer.port].vlan === vlan;
+          })],
+      ],
+    },
+    {
+      id: 'cli-modes',
+      title: 'ตั้งค่าด้วยคำสั่ง',
+      goal: 'Router0 เพิ่งแกะกล่อง ใช้แท็บ “คำสั่ง” เปลี่ยนชื่อเป็น Edge แล้วตั้ง IP และเปิดพอร์ต lan1 กับ lan2 ให้ PC0 คุยกับ PC1 ได้',
+      hints: ['พิมพ์ enable แล้ว configure terminal จึงจะตั้งค่าได้ กด ? เพื่อดูคำสั่งที่ใช้ได้ในโหมดนั้น และกด Tab เพื่อเติมคำ', 'hostname Edge จากนั้น interface lan1, ip address 192.168.1.254 255.255.255.0, no shutdown แล้วทำแบบเดียวกันที่ lan2 ด้วย 192.168.2.254'],
+      lab: () => ({
+        devices: [box('router', 'r0', 'Router0', 0, -70, { ports: [{ off: true }, { off: true }] }), pc('pc0', 'PC0', -210, 90, '192.168.1.1', '192.168.1.254'), pc('pc1', 'PC1', 210, 90, '192.168.2.1', '192.168.2.254')],
+        links: [wire('pc0', 0, 'r0', 0), wire('pc1', 0, 'r0', 1)],
+      }),
+      tasks: [
+        ['Router ชื่อ Edge', (c) => c.all('router').some((d) => d.name.toLowerCase() === 'edge')],
+        ['lan1 และ lan2 เปิดอยู่และมี IP', (c) => c.all('router').some((d) => [0, 1].every((i) => d.ports[i].ip && !d.ports[i].off))],
+        ['PC0 Ping ไป PC1 ได้', (c) => c.reach('pc0', 'pc1')],
+      ],
+    },
+    {
+      id: 'save-config',
+      title: 'บันทึก Config ก่อนรีบูต',
+      goal: 'Router0 ใช้งานได้แต่ยังไม่เคยบันทึก ถ้าไฟดับค่าจะหายหมด ใส่คำอธิบาย WAN ให้พอร์ต lan2 แล้วทำให้ทุกอย่างยังใช้ได้หลังรีบูต',
+      hints: ['ค่าที่ใช้อยู่เรียกว่า running-config ส่วนค่าที่ใช้ตอนเปิดเครื่องเรียกว่า startup-config ดูทั้งสองชุดได้ในแท็บ Config', 'ที่ interface lan2 พิมพ์ description WAN แล้ว end ตามด้วย copy running-config startup-config ลองพิมพ์ reload เพื่อดูผล'],
+      lab: () => ({
+        devices: [box('router', 'r0', 'Router0', 0, -70, { ports: [lan('192.168.1.254'), lan('192.168.2.254')] }), pc('pc0', 'PC0', -210, 90, '192.168.1.1', '192.168.1.254'), pc('pc1', 'PC1', 210, 90, '192.168.2.1', '192.168.2.254')],
+        links: [wire('pc0', 0, 'r0', 0), wire('pc1', 0, 'r0', 1)],
+      }),
+      tasks: [
+        ['lan2 มีคำอธิบาย WAN', (c) => Boolean(c.find('r0')) && c.find('r0').ports[1].desc.toLowerCase() === 'wan'],
+        ['startup-config ตรงกับ running-config', (c) => c.saved('r0')],
+        ['รีบูต Router0 แล้ว PC0 ยัง Ping ไป PC1 ได้', async (c) => Boolean(c.find('r0')) && (await c.reboot()) && c.reach('pc0', 'pc1')],
+      ],
+    },
+    {
+      id: 'config-template',
+      title: 'วาง Config ทั้งชุด',
+      goal: 'Switch0 และ Router0 ยังเป็นค่าโรงงาน ใช้แม่แบบ “แยก VLAN” ในแท็บ Config ให้ Sales อยู่ VLAN 10 และ HR อยู่ VLAN 20 โดยคุยข้ามกันได้ แล้วบันทึกทั้งสองเครื่อง',
+      hints: ['เปิดแท็บ Config ของ Switch0 กด “วาง Config” เลือกแม่แบบ “แยก VLAN: พอร์ตผู้ใช้และ Trunk” แล้วกด “ตรวจก่อนใช้”', 'ที่ Router0 ใช้แม่แบบ Router-on-a-stick แล้วกด “บันทึกเป็น startup-config” ทั้งสองเครื่อง'],
+      lab: () => ({
+        devices: [
+          box('router', 'r0', 'Router0', 0, -190), box('switch', 'sw0', 'Switch0', 0, -40),
+          pc('s1', 'Sales1', -190, 120, '192.168.10.1', '192.168.10.254'), pc('h1', 'HR1', 190, 120, '192.168.20.1', '192.168.20.254'),
+        ],
+        links: [wire('r0', 0, 'sw0', 7), wire('s1', 0, 'sw0', 0), wire('h1', 0, 'sw0', 3)],
+      }),
+      tasks: [
+        ['Sales1 อยู่ VLAN 10 และ HR1 อยู่ VLAN 20', (c) => [['s1', 10], ['h1', 20]].every(([id, vlan]) => {
+          const peer = c.net.peer(id, 0);
+          return peer && peer.dev.type === 'switch' && peer.dev.ports[peer.port].mode === 'access' && peer.dev.ports[peer.port].vlan === vlan;
+        })],
+        ['Sales1 Ping ไป HR1 ได้', (c) => c.reach('s1', 'h1')],
+        ['รีบูต Switch0 และ Router0 แล้วยัง Ping ได้', async (c) => (await c.reboot()) && c.reach('s1', 'h1')],
+      ],
+    },
+    {
+      id: 'floating-static',
+      title: 'เส้นทางสำรองด้วย Distance',
+      goal: 'สองสาขามีสายหลัก (10.0.1.0) และสายสำรอง (10.0.2.0) เพิ่มเส้นทางสำรองให้ Router ทั้งสองตัว โดยปกติต้องใช้สายหลัก และเมื่อสายหลักขาดต้องเปลี่ยนไปใช้สายสำรองเอง',
+      hints: ['ในแท็บตาราง Routing เพิ่มเส้นทางไปวงเดิมผ่านสายสำรอง แต่ใส่ Distance ให้มากกว่า 1 เช่น 200 ทางที่ Distance น้อยกว่าจะถูกใช้ก่อน', 'ที่ BranchA: ip route 192.168.2.0 255.255.255.0 10.0.2.2 200 และที่ BranchB: ip route 192.168.1.0 255.255.255.0 10.0.2.1 200'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -420, 100, '192.168.1.1', '192.168.1.254'),
+          box('router', 'r0', 'BranchA', -180, -40, { ports: [lan('192.168.1.254'), lan('10.0.1.1'), lan('10.0.2.1')], routes: [{ dest: '192.168.2.0', mask: MASK, via: '10.0.1.2' }] }),
+          box('router', 'r1', 'BranchB', 180, -40, { ports: [lan('192.168.2.254'), lan('10.0.1.2'), lan('10.0.2.2')], routes: [{ dest: '192.168.1.0', mask: MASK, via: '10.0.1.1' }] }),
+          box('switch', 'sw0', 'BackupLine', 0, 130),
+          pc('pc1', 'PC1', 420, 100, '192.168.2.1', '192.168.2.254'),
+        ],
+        links: [wire('pc0', 0, 'r0', 0), wire('r0', 1, 'r1', 1), wire('r0', 2, 'sw0', 0), wire('r1', 2, 'sw0', 1), wire('r1', 0, 'pc1', 0)],
+      }),
+      tasks: [
+        ['ไม่ได้เปิด RIP, OSPF หรือ BGP', (c) => ['r0', 'r1'].every((id) => c.find(id) && !c.find(id).routing && !c.find(id).bgp.as)],
+        ['ปกติใช้สายหลักทั้งขาไปและขากลับ', async (c) => c.nextHop('r0', 'pc1') === '10.0.1.2' && c.nextHop('r1', 'pc0') === '10.0.1.1' && c.reach('pc0', 'pc1')],
+        ['ปิดสายหลักแล้ว PC0 ยัง Ping ไป PC1 ได้', async (c) => {
+          for (const id of ['r0', 'r1']) c.portOff(id, '10.0.1.');
+          return c.reach('pc0', 'pc1');
+        }],
+      ],
+    },
+    {
+      id: 'ospf-area',
+      title: 'OSPF หลาย Area และ Passive',
+      goal: 'ให้ทั้งวงของ BranchA และสายระหว่าง BranchA กับ Core อยู่ Area 1 ส่วนสายระหว่าง Core กับ HeadOffice อยู่ Area 0 แล้วตั้งพอร์ตที่มีแต่เครื่องผู้ใช้เป็น Passive โดย PC0 ต้อง Ping ไป PC1 ได้',
+      hints: ['สองฝั่งของสายเดียวกันต้องอยู่ Area เดียวกัน ไม่อย่างนั้นจะไม่เป็นเพื่อนบ้าน ดูและแก้ Area ได้ในแท็บตาราง Routing', 'Area 1 คือ lan1 และ lan2 ของ BranchA กับ lan1 ของ Core ส่วน Passive คือ lan1 ของ BranchA และ lan2 ของ HeadOffice'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -430, 120, '192.168.1.1', '192.168.1.254'),
+          box('router', 'r0', 'BranchA', -260, -40, { routing: 'ospf', ports: [lan('192.168.1.254'), lan('10.1.0.1', { area: 1 })] }),
+          box('router', 'r1', 'Core', 0, -40, { routing: 'ospf', ports: [lan('10.1.0.2'), lan('10.0.0.1')] }),
+          box('router', 'r2', 'HeadOffice', 260, -40, { routing: 'ospf', ports: [lan('10.0.0.2'), lan('192.168.2.254')] }),
+          pc('pc1', 'PC1', 430, 120, '192.168.2.1', '192.168.2.254'),
+        ],
+        links: [wire('pc0', 0, 'r0', 0), wire('r0', 1, 'r1', 0), wire('r1', 1, 'r2', 0), wire('r2', 1, 'pc1', 0)],
+      }),
+      tasks: [
+        ['ใช้ OSPF ทุกตัวและไม่มี Static Route', (c) => ['r0', 'r1', 'r2'].every((id) => c.find(id) && c.find(id).routing === 'ospf' && !c.find(id).routes.length)],
+        ['BranchA อยู่ Area 1 ทั้งตัว และ Core ต่อ Area 1 เข้ากับ Area 0', (c) => {
+          const area = (id, ip) => (c.iface(id, ip) || {}).area;
+          return area('r0', '192.168.1.254') === 1 && area('r0', '10.1.0.1') === 1 && area('r1', '10.1.0.2') === 1 && area('r1', '10.0.0.1') === 0 && area('r2', '10.0.0.2') === 0;
+        }],
+        ['พอร์ตของเครื่องผู้ใช้เป็น Passive', (c) => [['r0', '192.168.1.254'], ['r2', '192.168.2.254']].every(([id, ip]) => (c.iface(id, ip) || {}).passive)],
+        ['PC0 Ping ไป PC1 ได้', (c) => c.reach('pc0', 'pc1')],
+      ],
+    },
+    {
+      id: 'bgp',
+      title: 'เชื่อมสององค์กรด้วย BGP',
+      goal: 'Company (AS 65001) ต่อกับ Partner (AS 65002) ผ่านวง 203.0.113.0 เปิด BGP ทั้งสองฝั่ง แล้วประกาศวงของตัวเองให้อีกฝั่งรู้ จน PC0 Ping ไป PC1 ได้',
+      hints: ['ในแท็บ BGP ใส่เลข AS ของ Router นั้น แล้วเพิ่มเพื่อนบ้านเป็น IP และ AS ของอีกฝั่ง ต้องเพิ่มทั้งสองฝั่งจึงจะเชื่อมต่อกัน', 'Company ประกาศ 192.168.1.0/24 ส่วน Partner ประกาศ 192.168.2.0/24 ใช้คำสั่งก็ได้: router bgp 65001, neighbor 203.0.113.2 remote-as 65002, network 192.168.1.0 mask 255.255.255.0'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -400, 100, '192.168.1.1', '192.168.1.254'),
+          box('router', 'r0', 'Company', -160, -40, { ports: [lan('192.168.1.254'), lan('203.0.113.1')] }),
+          box('router', 'r1', 'Partner', 160, -40, { ports: [lan('192.168.2.254'), lan('203.0.113.2')] }),
+          pc('pc1', 'PC1', 400, 100, '192.168.2.1', '192.168.2.254'),
+        ],
+        links: [wire('pc0', 0, 'r0', 0), wire('r0', 1, 'r1', 1), wire('r1', 0, 'pc1', 0)],
+      }),
+      tasks: [
+        ['Company เป็น AS 65001 และ Partner เป็น AS 65002', (c) => [['r0', 65001], ['r1', 65002]].every(([id, as]) => c.find(id) && c.find(id).bgp.as === as)],
+        ['ทั้งสองฝั่งเชื่อมต่อกันแล้ว', (c) => ['r0', 'r1'].every((id) => c.find(id) && c.find(id).bgpPeers.some((x) => x.up))],
+        ['ไม่ได้ใช้ Static Route, RIP หรือ OSPF', (c) => ['r0', 'r1'].every((id) => c.find(id) && !c.find(id).routes.length && !c.find(id).routing)],
+        ['PC0 Ping ไป PC1 ได้', (c) => c.reach('pc0', 'pc1')],
+      ],
+    },
+    {
+      id: 'standby',
+      title: 'Gateway สำรอง',
+      goal: 'ให้ GatewayA และ GatewayB ใช้ IP ร่วม 192.168.1.254 เป็น Default Gateway ของ PC0 โดย GatewayA เป็นตัวหลัก และถ้า GatewayA ล่ม PC0 ต้องยังไปถึง Server0 ได้',
+      hints: ['แท็บ Gateway สำรอง ของทั้งสองตัว ใส่กลุ่มเดียวกันและ IP ร่วม 192.168.1.254 ที่ lan1 แล้วให้ GatewayA มี Priority มากกว่า 100', 'GatewayA ต้องเปิด “แย่งกลับ” (Preempt) ด้วย ถ้า GatewayB ได้เป็นตัวหลักไปก่อน แล้วเปลี่ยน Default Gateway ของ PC0 เป็น 192.168.1.254'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', 0, 240, '192.168.1.1', '192.168.1.252'), box('switch', 'sw0', 'Switch0', 0, 110),
+          box('router', 'r0', 'GatewayA', -190, -20, { routing: 'ospf', ports: [lan('192.168.1.252'), lan('10.0.0.1')] }),
+          box('router', 'r1', 'GatewayB', 190, -20, { routing: 'ospf', ports: [lan('192.168.1.253'), lan('10.0.0.2')] }),
+          box('switch', 'sw1', 'Switch1', 0, -130),
+          box('router', 'r2', 'Core', 0, -250, { routing: 'ospf', ports: [lan('10.0.0.3'), lan('172.16.1.254')] }),
+          server('sv0', 'Server0', 260, -250, '172.16.1.10', '172.16.1.254'),
+        ],
+        links: [wire('pc0', 0, 'sw0', 0), wire('r0', 0, 'sw0', 6), wire('r1', 0, 'sw0', 7), wire('r0', 1, 'sw1', 0), wire('r1', 1, 'sw1', 1), wire('r2', 0, 'sw1', 7), wire('r2', 1, 'sv0', 0)],
+      }),
+      tasks: [
+        ['PC0 ใช้ 192.168.1.254 เป็น Default Gateway', (c) => Boolean(c.find('pc0') && c.find('pc0').gateway === '192.168.1.254')],
+        ['GatewayA เป็นตัวหลัก และ GatewayB เป็นตัวสำรอง', (c) => c.standbyRole('r0', '192.168.1.254') === 'active' && c.standbyRole('r1', '192.168.1.254') === 'standby'],
+        ['PC0 Ping ไป Server0 ได้', (c) => c.reach('pc0', 'sv0')],
+        ['ถ้า GatewayA ล่ม PC0 ยัง Ping ไป Server0 ได้', async (c) => {
+          if (!c.find('r0') || !c.find('r1')) return false;
+          c.net.removeDevice(c.find('r0').id);
+          return c.reach('pc0', 'sv0');
+        }],
+      ],
+    },
+    {
+      id: 'dhcp-reserve',
+      title: 'จอง IP และกันช่วงที่ไม่แจก',
+      goal: 'Printer ต้องได้ 192.168.1.50 เสมอ และห้ามแจก 192.168.1.100 ถึง 192.168.1.109 เพราะเก็บไว้ให้กล้องวงจรปิด ส่วน PC0 รับ IP อัตโนมัติตามปกติ',
+      hints: ['แท็บ DHCP ของ Server0 มีหัวข้อ “IP ที่ไม่แจก” และ “จอง IP ตาม MAC”', 'เครื่องที่ได้ IP ไปก่อนแล้วจะยังใช้ค่าเดิม ให้พิมพ์ ipconfig /renew ที่ Printer และ PC0'],
+      lab: () => ({
+        devices: [
+          server('sv0', 'Server0', 0, -210, '192.168.1.10', '', { services: { dhcp: { on: true, pools: [{ start: '192.168.1.100', end: '192.168.1.150', mask: MASK, gateway: '', dns: '' }] } } }),
+          box('switch', 'sw0', 'Switch0', 0, -50), pc('pc0', 'PC0', -170, 120, '', '', { dhcp: true }), pc('pc1', 'Printer', 170, 120, '', '', { dhcp: true }),
+        ],
+        links: [wire('sv0', 0, 'sw0', 7), wire('pc0', 0, 'sw0', 0), wire('pc1', 0, 'sw0', 1)],
+      }),
+      tasks: [
+        ['Server0 กันช่วง 192.168.1.100 ถึง 192.168.1.109 ไว้', (c) => {
+          const service = c.find('sv0') && c.find('sv0').services.dhcp;
+          return Boolean(service && service.on) && Array.from({ length: 10 }, (_, i) => `192.168.1.${100 + i}`).every((ip) => service.excluded.some((x) => NL.inRange(ip, x)));
+        }],
+        ['Printer ได้ 192.168.1.50 จาก DHCP', (c) => c.leased('pc1') && c.find('pc1').ip === '192.168.1.50'],
+        ['PC0 ได้ IP ที่ไม่อยู่ในช่วงที่กันไว้', (c) => c.leased('pc0') && !NL.inRange(c.find('pc0').ip, { start: '192.168.1.100', end: '192.168.1.109' })],
+        ['PC0 Ping ไป Printer ได้', (c) => c.reach('pc0', 'pc1')],
+      ],
+    },
+    {
+      id: 'nat-static',
+      title: 'NAT แบบ Static และ Pool',
+      goal: 'บริษัทเช่า IP ภายนอกไว้หลายตัว ให้คนนอกเปิดเว็บของ CompanyWeb ที่ 203.0.113.10 และให้ PC0 กับ PC1 ออกเน็ตด้วย IP จาก Pool 203.0.113.20 ถึง 203.0.113.30',
+      hints: ['แท็บ NAT ของ EdgeRouter จับคู่ 192.168.1.10 กับ 203.0.113.10 ในหัวข้อ NAT แบบ Static', 'หัวข้อ Pool ใส่ 203.0.113.20 และ 203.0.113.30 แล้วบันทึก Router จะตอบ ARP แทน IP เหล่านี้เอง'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -330, -150, '192.168.1.1', '192.168.1.254'), pc('pc1', 'PC1', -330, 0, '192.168.1.2', '192.168.1.254'),
+          server('sv0', 'CompanyWeb', -330, 150, '192.168.1.10', '192.168.1.254', { services: { web: { on: true, port: 80, title: 'เว็บของบริษัท' } } }),
+          box('switch', 'sw0', 'Switch0', -140, 0),
+          box('router', 'r0', 'EdgeRouter', 80, 0, { ports: [lan('192.168.1.254', { nat: 'inside' }), lan('203.0.113.2', { nat: 'outside' })] }),
+          pc('pc2', 'Visitor', 340, 0, '203.0.113.50'),
+        ],
+        links: [wire('pc0', 0, 'sw0', 0), wire('pc1', 0, 'sw0', 1), wire('sv0', 0, 'sw0', 2), wire('sw0', 7, 'r0', 0), wire('r0', 1, 'pc2', 0)],
+      }),
+      tasks: [
+        ['Visitor เปิดเว็บที่ 203.0.113.10 ได้', (c) => c.fetches('pc2', '203.0.113.10', 80)],
+        ['PC0 และ PC1 Ping ไป Visitor ได้ โดยใช้ IP จาก Pool', async (c) => {
+          if (!(await c.reachAll([['pc0', 'pc2'], ['pc1', 'pc2']]))) return false;
+          const seen = c.sim.events.filter((e) => c.find('pc2') && e.toId === c.find('pc2').id && e.kind === 'ICMP').map((e) => e.frame.ip.src);
+          return seen.length > 0 && seen.every((ip) => NL.inRange(ip, { start: '203.0.113.20', end: '203.0.113.30' }));
+        }],
+        ['ทุกเครื่องยังใช้ IP เดิม', (c) => c.keepsIp({ pc0: '192.168.1.1', pc1: '192.168.1.2', sv0: '192.168.1.10', pc2: '203.0.113.50' })],
+      ],
+    },
+    {
+      id: 'firewall-zone',
+      title: 'Firewall แบบ Zone',
+      goal: 'แบ่ง Firewall เป็น INSIDE (lan1), OUTSIDE (lan2) และ DMZ (lan3) ให้ภายในไปได้ทุกที่ คนนอกเปิดได้แค่เว็บใน DMZ และไม่มีใครเริ่มคุยเข้าเครื่องภายในได้',
+      hints: ['แท็บ Firewall สร้าง Zone ทั้งสาม แล้วเลือก Zone ให้แต่ละพอร์ต พอตั้งแล้วต่าง Zone จะคุยกันไม่ได้จนกว่าจะเพิ่มกฎ', 'ต้องมี 3 กฎ: INSIDE ไป OUTSIDE ทั้งหมด, INSIDE ไป DMZ ทั้งหมด และ OUTSIDE ไป DMZ เฉพาะ HTTP คำตอบกลับมาได้เองโดยไม่ต้องเพิ่มกฎ'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -330, 90, '192.168.1.1', '192.168.1.254'),
+          box('router', 'r0', 'Firewall', 0, 0, { ports: [lan('192.168.1.254'), lan('203.0.113.1'), lan('172.16.1.254')] }),
+          server('sv0', 'WebServer', 0, 190, '172.16.1.10', '172.16.1.254', { services: { web: { on: true, port: 80, title: 'เว็บของบริษัท' } } }),
+          pc('pc1', 'Visitor', 330, 90, '203.0.113.50', '203.0.113.1'),
+        ],
+        links: [wire('pc0', 0, 'r0', 0), wire('r0', 1, 'pc1', 0), wire('r0', 2, 'sv0', 0)],
+      }),
+      tasks: [
+        ['PC0 Ping ไป Visitor และ WebServer ได้', (c) => c.reachAll([['pc0', 'pc1'], ['pc0', 'sv0']])],
+        ['Visitor เปิดเว็บของ WebServer ได้ แต่ Ping ไม่ได้', async (c) => (await c.opens('pc1', 'sv0', 80)) && c.blocked([['pc1', 'sv0']])],
+        ['Visitor และ WebServer Ping ไป PC0 ไม่ได้', (c) => c.blocked([['pc1', 'pc0'], ['sv0', 'pc0']])],
+        ['ใช้ Zone โดยไม่ใช้ ACL', (c) => Boolean(c.find('r0') && c.find('r0').zoneRules.length && !c.find('r0').acl.length)],
+      ],
+    },
+    {
+      id: 'vpn-site',
+      title: 'VPN ระหว่างสาขา',
+      goal: 'ให้วง 192.168.1.0/24 ของ HeadOffice คุยกับ 192.168.2.0/24 ของ Branch ผ่านอินเทอร์เน็ตในอุโมงค์เข้ารหัส โดยไม่แก้ Router ชื่อ Internet',
+      hints: ['แท็บ VPN ของ HeadOffice ใส่ IP ของ Branch คือ 198.51.100.2, วงฝั่งนี้ 192.168.1.0/24 และวงอีกฝั่ง 192.168.2.0/24', 'ที่ Branch ใส่กลับด้าน: อีกฝั่งคือ 203.0.113.2, วงฝั่งนี้ 192.168.2.0/24, วงอีกฝั่ง 192.168.1.0/24 และใช้กุญแจเดียวกัน'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -440, 110, '192.168.1.1', '192.168.1.254'),
+          box('router', 'r0', 'HeadOffice', -250, -40, { ports: [lan('192.168.1.254'), lan('203.0.113.2')], routes: [{ dest: '0.0.0.0', mask: '0.0.0.0', via: '203.0.113.1' }] }),
+          box('router', 'r1', 'Internet', 0, -140, { ports: [lan('203.0.113.1'), lan('198.51.100.1')] }),
+          box('router', 'r2', 'Branch', 250, -40, { ports: [lan('192.168.2.254'), lan('198.51.100.2')], routes: [{ dest: '0.0.0.0', mask: '0.0.0.0', via: '198.51.100.1' }] }),
+          server('sv0', 'BranchServer', 440, 110, '192.168.2.10', '192.168.2.254', { services: { web: { on: true, port: 80, title: 'ข้อมูลภายในสาขา' } } }),
+        ],
+        links: [wire('pc0', 0, 'r0', 0), wire('r0', 1, 'r1', 0), wire('r1', 1, 'r2', 1), wire('r2', 0, 'sv0', 0)],
+      }),
+      tasks: [
+        ['PC0 Ping ไป BranchServer และเปิดเว็บได้', async (c) => (await c.reach('pc0', 'sv0')) && c.opens('pc0', 'sv0', 80)],
+        ['BranchServer Ping ไป PC0 ได้', (c) => c.reach('sv0', 'pc0')],
+        ['Internet เห็นเฉพาะแพ็กเก็ตที่เข้ารหัส', async (c) => {
+          const middle = c.find('r1');
+          if (!middle || !(await c.reach('pc0', 'sv0'))) return false;
+          const seen = c.sim.events.filter((e) => e.toId === middle.id && e.frame.ip);
+          return seen.length > 0 && seen.every((e) => e.kind === 'ESP');
+        }],
+        ['ไม่ได้เพิ่มเส้นทางใน Router ชื่อ Internet', (c) => Boolean(c.find('r1') && !c.find('r1').routes.length && !c.find('r1').routing)],
+      ],
+    },
+    {
+      id: 'dhcp-snooping',
+      title: 'กัน DHCP ปลอม',
+      goal: 'มีคนเสียบ FakeDHCP เข้ามาแจก Gateway ปลอม ให้ PC0 และ PC1 รับ IP จาก RealDHCP (192.168.1.10) เท่านั้น โดยไม่ถอดหรือปิด FakeDHCP',
+      hints: ['แท็บ กัน DHCP/ARP ปลอม ของ Switch0 เปิด DHCP Snooping แล้วตั้งเชื่อถือ DHCP เฉพาะพอร์ต p8 ที่ไปหา RealDHCP', 'เครื่องที่รับค่าปลอมไปแล้วต้องขอใหม่ พิมพ์ ipconfig /renew ที่ PC0 และ PC1'],
+      lab: () => {
+        const dhcp = (from, gateway) => ({ services: { dhcp: { on: true, pools: [{ start: `192.168.1.${from}`, end: `192.168.1.${from + 20}`, mask: MASK, gateway, dns: '' }] } } });
+        return {
+          devices: [
+            server('sv0', 'RealDHCP', 230, -200, '192.168.1.10', '', dhcp(100, '192.168.1.254')),
+            box('switch', 'sw1', 'Switch1', 0, -200), box('switch', 'sw0', 'Switch0', 0, -40),
+            pc('pc0', 'PC0', -240, 130, '', '', { dhcp: true }), pc('pc1', 'PC1', 0, 130, '', '', { dhcp: true }),
+            server('sv1', 'FakeDHCP', 240, 130, '192.168.1.66', '', dhcp(200, '192.168.1.66')),
+          ],
+          links: [wire('sv0', 0, 'sw1', 0), wire('sw1', 7, 'sw0', 7), wire('pc0', 0, 'sw0', 0), wire('pc1', 0, 'sw0', 1), wire('sv1', 0, 'sw0', 2)],
+        };
+      },
+      tasks: [
+        ['Switch0 เปิด DHCP Snooping', (c) => Boolean(c.find('sw0') && c.find('sw0').snooping.on)],
+        ['PC0 และ PC1 ใช้ IP จาก RealDHCP อยู่', (c) => ['pc0', 'pc1'].every((id) => c.leased(id) && c.find(id).dhcpServer === '192.168.1.10')],
+        ['ขอ IP ใหม่กี่ครั้งก็ได้จาก RealDHCP', async (c) => (await c.renewFrom('pc0')) === '192.168.1.10' && (await c.renewFrom('pc1')) === '192.168.1.10'],
+        ['FakeDHCP ยังเปิดอยู่และยังเสียบสาย', (c) => Boolean(c.find('sv1') && c.find('sv1').services.dhcp.on && c.find('sv1').ports[0].link)],
+      ],
+    },
+    {
+      id: 'arp-inspection',
+      title: 'กัน ARP ปลอม',
+      goal: 'Attacker ใช้ ARP ปลอมแอบอ้างเป็น Server0 ได้ (ลองพิมพ์ arpspoof 192.168.1.100 192.168.1.10 ที่ Attacker) ให้ Switch0 ทิ้ง ARP ปลอม โดยทุกเครื่องยังใช้งานได้ปกติ',
+      hints: ['ต้องเปิด DHCP Snooping ก่อน เพื่อให้ Switch จดว่าเครื่องไหนได้ IP อะไร แล้วให้ PC0 และ Attacker พิมพ์ ipconfig /renew', 'Server0 ตั้ง IP เองจึงไม่อยู่ในรายการ ให้ตั้งเชื่อถือ DHCP และ ARP ที่พอร์ต p8 จากนั้นจึงเปิด ARP Inspection'],
+      lab: () => ({
+        devices: [
+          server('sv0', 'Server0', 0, -200, '192.168.1.10', '', { services: { dhcp: { on: true, pools: [{ start: '192.168.1.100', end: '192.168.1.150', mask: MASK, gateway: '', dns: '' }] } } }),
+          box('switch', 'sw0', 'Switch0', 0, -40), pc('pc0', 'PC0', -200, 130, '', '', { dhcp: true }), pc('pc1', 'Attacker', 200, 130, '', '', { dhcp: true }),
+        ],
+        links: [wire('sv0', 0, 'sw0', 7), wire('pc0', 0, 'sw0', 0), wire('pc1', 0, 'sw0', 1)],
+      }),
+      tasks: [
+        ['PC0 และ Attacker ได้ IP จาก DHCP', (c) => c.leased('pc0') && c.leased('pc1')],
+        ['PC0 Ping ไป Server0 และ Attacker ได้', async (c) => {
+          for (const dev of c.net.devices.values()) dev.arp.clear(); // ต้องถาม ARP ใหม่ได้จริง ไม่ใช่ใช้ค่าที่จำไว้
+          return c.reachAll([['pc0', 'sv0'], ['pc0', 'pc1']]);
+        }],
+        ['Attacker แอบอ้างเป็น Server0 ไม่สำเร็จ', async (c) => {
+          const [pc0, bad, real] = ['pc0', 'pc1', 'sv0'].map((id) => c.find(id));
+          if (!pc0 || !bad || !real || !pc0.ip || !bad.ip || !(await c.reach('pc1', 'pc0'))) return false;
+          await c.sim.spoofArp(bad, pc0.ip, real.ip);
+          return pc0.arp.get(real.ip) !== bad.ports[0].mac;
+        }],
+      ],
+    },
+    {
+      id: 'ipv6-campus',
+      title: 'IPv6 หลาย VLAN',
+      goal: 'ให้ Sales (VLAN 10) และ HR (VLAN 20) ได้ IPv6 จาก DHCPv6 ของ Server0 และเปิด http://web.lab ผ่าน IPv6 โดยแลกเส้นทางด้วย OSPFv3 Server0 ตั้งไว้ครบแล้ว',
+      hints: ['แท็บ IPv6 ของ Router0 ใส่ 2001:db8:10::1/64 ที่ lan1.10 และ 2001:db8:20::1/64 ที่ lan1.20 แล้วใส่ DHCPv6 Relay เป็น 2001:db8:30::10 ทั้งสองแถว', 'เลือก OSPFv3 ในแท็บ IPv6 ของทั้ง Router0 และ Router1 จากนั้นพิมพ์ ipconfig /renew6 ที่ Sales และ HR'],
+      lab: () => {
+        const pool = (vlan) => ({ start: `2001:db8:${vlan}::100`, end: `2001:db8:${vlan}::1ff`, dns: '2001:db8:30::10' });
+        const sub = (vlan) => ({ vlan, ip: `192.168.${vlan}.254`, mask: MASK });
+        return {
+          devices: [
+            pc('pc0', 'Sales', -330, 160, '', '', { v6: { mode: 'dhcp' } }), pc('pc1', 'HR', -110, 160, '', '', { v6: { mode: 'dhcp' } }),
+            box('switch', 'sw0', 'Switch0', -220, 20, { ports: [{ vlan: 10 }, { vlan: 20 }, {}, {}, {}, {}, {}, { mode: 'trunk' }] }),
+            box('router', 'r0', 'Router0', -120, -130, { ports: [{ subs: [sub(10), sub(20)] }, { ip6: '2001:db8:12::1' }] }),
+            box('router', 'r1', 'Router1', 230, -130, { ports: [{ ip6: '2001:db8:12::2' }, { ip6: '2001:db8:30::1' }] }),
+            server('sv0', 'Server0', 390, 60, '', '', {
+              v6: { mode: 'static', addr: '2001:db8:30::10', prefix: 64, gateway: '2001:db8:30::1' },
+              services: { dhcp6: { on: true, pools: [pool(10), pool(20)] }, dns: { on: true, records: [{ name: 'web.lab', ip: '2001:db8:30::10' }] }, web: { on: true, port: 80, title: 'เว็บที่ใช้ IPv6 ล้วน' } },
+            }),
+          ],
+          links: [wire('pc0', 0, 'sw0', 0), wire('pc1', 0, 'sw0', 1), wire('sw0', 7, 'r0', 0), wire('r0', 1, 'r1', 0), wire('r1', 1, 'sv0', 0)],
+        };
+      },
+      tasks: [
+        ['Sales และ HR ได้ที่อยู่จาก DHCPv6', (c) => c.leased6('pc0') && c.leased6('pc1')],
+        ['Sales Ping ไป HR ด้วย IPv6 ได้', (c) => c.reach6('pc0', 'pc1')],
+        ['Sales และ HR เปิด http://web.lab ได้', async (c) => (await c.fetches('pc0', 'web.lab', 80)) && c.fetches('pc1', 'web.lab', 80)],
+        ['ใช้ OSPFv3 โดยไม่มี Static Route ของ IPv6', (c) => ['r0', 'r1'].every((id) => c.find(id) && c.find(id).routing6 === 'ospf' && !c.find(id).routes6.length)],
+      ],
+    },
+  ];
+
+  /** ตรวจทุกข้อของบทเรียน คืน [{text, ok}] */
+  async function checkLesson(lesson, net) {
+    const results = [];
+    for (const [text, test] of lesson.tasks) {
+      let ok = false;
+      try {
+        ok = Boolean(await test(new Checker(net)));
+      } catch (err) {
+        console.error('ตรวจบทเรียนไม่สำเร็จ', lesson.id, text, err);
+      }
+      results.push({ text, ok });
+    }
+    return results;
+  }
+
+  /* ---------- โจทย์ที่ผู้สอนสร้างเอง ---------- */
+  // แต่ละเงื่อนไข: fields = ช่องที่ต้องเลือก, text = ข้อความที่ผู้เรียนเห็น, test = วิธีตรวจ
+  // ชนิดและช่องต้องตรงกับ LESSON_CHECKS ใน server.py
+  const typeLabel = (type) => (NL.DEVICE_TYPES[type] || { label: type }).label;
+  const CHECKS = {
+    ping: { label: 'Ping ต้องถึง', fields: ['a', 'b'], text: (x, name) => `${name(x.a)} Ping ไป ${name(x.b)} ได้`, test: (x) => (c) => c.reach(x.a, x.b) },
+    noping: { label: 'Ping ต้องไม่ถึง', fields: ['a', 'b'], text: (x, name) => `${name(x.a)} Ping ไป ${name(x.b)} ไม่ได้`, test: (x) => (c) => c.blocked([[x.a, x.b]]) },
+    ping6: { label: 'Ping ด้วย IPv6 ต้องถึง', fields: ['a', 'b'], text: (x, name) => `${name(x.a)} Ping ไป ${name(x.b)} ด้วย IPv6 ได้`, test: (x) => (c) => c.reach6(x.a, x.b) },
+    web: { label: 'เปิดเว็บต้องได้', fields: ['a', 'b', 'port'], text: (x, name) => `${name(x.a)} เปิดเว็บของ ${name(x.b)} ที่พอร์ต ${x.port} ได้`, test: (x) => (c) => c.opens(x.a, x.b, x.port) },
+    noweb: {
+      label: 'เปิดเว็บต้องไม่ได้',
+      fields: ['a', 'b', 'port'],
+      text: (x, name) => `${name(x.a)} เปิดเว็บของ ${name(x.b)} ที่พอร์ต ${x.port} ไม่ได้`,
+      test: (x) => async (c) => Boolean(c.find(x.a) && c.find(x.a).ip && c.find(x.b) && c.find(x.b).ip) && !(await c.opens(x.a, x.b, x.port)),
+    },
+    keepip: { label: 'ห้ามเปลี่ยน IP', fields: ['a'], text: (x, name) => `ไม่ได้เปลี่ยน IP ของ ${name(x.a)}`, test: (x, start) => (c) => c.keepsIp({ [x.a]: (start(x.a) || {}).ip || '' }) },
+    dhcp: { label: 'ต้องได้ IP จาก DHCP', fields: ['a'], text: (x, name) => `${name(x.a)} ได้ IP จาก DHCP`, test: (x) => (c) => c.leased(x.a) },
+    nostatic: { label: 'ห้ามใช้ Static Route', fields: [], text: () => 'ไม่มี Static Route ใน Router', test: () => (c) => [...c.net.devices.values()].every((d) => !NL.isRouter(d) || d.routes.length === 0) },
+    atleast: { label: 'มีอุปกรณ์อย่างน้อย', fields: ['kind', 'n'], text: (x) => `มี ${typeLabel(x.kind)} อย่างน้อย ${x.n} ตัว`, test: (x) => (c) => c.all(x.kind).length >= x.n },
+    atmost: { label: 'มีอุปกรณ์ไม่เกิน', fields: ['kind', 'n'], text: (x) => `มี ${typeLabel(x.kind)} ไม่เกิน ${x.n} ตัว`, test: (x) => (c) => c.all(x.kind).length <= x.n },
+  };
+
+  /** แปลงโจทย์ที่เก็บบนเซิร์ฟเวอร์ให้ใช้เหมือนบทเรียนในตัว */
+  function customLesson(json) {
+    const start = (id) => json.lab.devices.find((d) => d.id === id);
+    const name = (id) => (start(id) || { name: '(อุปกรณ์ที่ถูกลบ)' }).name;
+    return {
+      id: json.id,
+      title: json.title,
+      goal: json.goal,
+      hints: json.hints,
+      custom: true,
+      lab: () => JSON.parse(JSON.stringify(json.lab)),
+      tasks: json.checks.filter((x) => CHECKS[x.type]).map((x) => [CHECKS[x.type].text(x, name), CHECKS[x.type].test(x, start)]),
+    };
+  }
+
+  /* ---------- คะแนนและกำหนดส่ง (หน้าผู้เรียนและหน้าผู้สอนใช้ร่วมกัน) ---------- */
+  /** rule = {points, due, late} หรือไม่มี, passedAt = เวลาที่ผ่าน (ms) 0 = ไม่ทราบ ถือว่าทันเวลา */
+  function scoreOf(rule, done, passedAt) {
+    const late = Boolean(rule && rule.due && done && passedAt >= rule.due + 60000); // ส่งได้จนจบนาทีที่กำหนด
+    const points = rule && done ? Math.round(rule.points * (late ? rule.late : 100)) / 100 : 0;
+    return { points, late };
+  }
+
+  const dueText = (ms) => new Date(ms).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' });
+
+  NL.scoreOf = scoreOf;
+  NL.dueText = dueText;
+  NL.CHECKS = CHECKS;
+  NL.customLesson = customLesson;
+  NL.LESSONS = LESSONS;
+  NL.checkLesson = checkLesson;
+})();

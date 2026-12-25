@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NetLab - ห้องทดลองเครือข่าย</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23232463'/%3E%3Cpath d='M9 23V9l14 14V9' fill='none' stroke='%23ffd58a' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M9 23V9l14 14V9"/><circle cx="9" cy="23" r="3"/><circle cx="9" cy="9" r="3"/><circle cx="23" cy="23" r="3"/><circle cx="23" cy="9" r="3"/></svg>
+      <strong>NetLab</strong>
+    </div>
+    <nav class="file-actions" aria-label="จัดการแล็บ">
+      <button type="button" id="btn-undo" class="icon-button" aria-label="ย้อนกลับ" title="ย้อนกลับ (Ctrl+Z)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5L4 10l5 5M4 10h10a5.500 5.500 0 0 1 0 11h-3"/></svg></button>
+      <button type="button" id="btn-redo" class="icon-button" aria-label="ทำซ้ำ" title="ทำซ้ำ (Ctrl+Y)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l5 5-5 5M20 10H10a5.500 5.500 0 0 0 0 11h3"/></svg></button>
+      <button type="button" id="btn-new">ใหม่</button>
+      <button type="button" id="btn-lessons">บทเรียน</button>
+      <button type="button" id="btn-demo">แล็บตัวอย่าง</button>
+      <button type="button" id="btn-faults">หาจุดเสีย</button>
+      <button type="button" id="btn-labs">บันทึก / เปิด</button>
+      <button type="button" id="btn-rooms">ทำร่วมกัน</button>
+      <button type="button" id="btn-export">ส่งออกไฟล์</button>
+      <button type="button" id="btn-import">นำเข้าไฟล์</button>
+      <input type="file" id="file-import" accept=".json,application/json" hidden>
+    </nav>
+    <div class="mode-switch" role="group" aria-label="โหมดการทำงาน">
+      <button type="button" id="mode-realtime" class="active" aria-pressed="true">เรียลไทม์</button>
+      <button type="button" id="mode-simulation" aria-pressed="false">จำลองทีละขั้น</button>
+    </div>
+    <div class="server-status" id="server-status"><i></i><span>กำลังตรวจสอบ</span></div>
+  </header>
+
+  <main class="workspace">
+    <aside class="palette" aria-label="เครื่องมือและอุปกรณ์">
+      <h2>เครื่องมือ</h2>
+      <div class="tools">
+        <div class="tool-group" role="group" aria-labelledby="tools-edit">
+          <h3 id="tools-edit">แก้ผัง</h3>
+          <button type="button" class="menu-toggle" id="btn-devices" title="เมนูอุปกรณ์ (E)" aria-controls="device-menu" aria-expanded="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM17 14v6M14 17h6"/></svg><span>อุปกรณ์</span>
+          </button>
+          <button type="button" class="tool active" data-tool="select" title="เลือกและย้าย (V)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3l12 10-5.5.8L15.500 20l-2.700 1.200-2.900-6.100L6 18.500z"/></svg><span>เลือก / ย้าย</span><kbd>V</kbd>
+          </button>
+          <button type="button" class="tool" data-tool="multi" title="เลือกหลายชิ้น (M)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 9h6v6H9z"/></svg><span>หลายชิ้น</span><kbd>M</kbd>
+          </button>
+          <button type="button" class="tool" data-tool="cable" title="เดินสาย (C)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19c0-9 14-5 14-14"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg><span>เดินสาย</span><kbd>C</kbd>
+          </button>
+          <button type="button" class="tool" data-tool="delete" title="ลบ (D)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg><span>ลบ</span><kbd>D</kbd>
+          </button>
+          <button type="button" class="tool" id="btn-note" title="เพิ่มโน้ต (N)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v10l-6 6H5zM19 14h-6v6M8.500 8.500h7M8.500 12h4"/></svg><span>โน้ต</span><kbd>N</kbd>
+          </button>
+          <button type="button" class="tool" data-tool="area" title="กรอบพื้นที่ แบ่งแผนก, VLAN หรือ Subnet (A)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5M8 8h5"/></svg><span>กรอบพื้นที่</span><kbd>A</kbd>
+          </button>
+        </div>
+        <div class="tool-group" role="group" aria-labelledby="tools-check">
+          <h3 id="tools-check">ตรวจเครือข่าย</h3>
+          <button type="button" class="tool" data-tool="ping" title="ทดสอบ Ping (P)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v12H3z"/><path d="M3 7l9 6 9-6"/></svg><span>Ping</span><kbd>P</kbd>
+          </button>
+          <button type="button" class="tool" data-tool="trace" title="ตรวจเส้นทางของข้อมูล (T)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h7a3.500 3.500 0 000-7h-4a3.500 3.500 0 010-7h7"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="4" r="2"/></svg><span>เส้นทาง</span><kbd>T</kbd>
+          </button>
+          <button type="button" class="tool" data-tool="service" title="ทดสอบเว็บ DNS และ DHCP (S)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.500 12h17M12 3.500c5 5 5 12 0 17M12 3.500c-5 5-5 12 0 17"/><circle cx="12" cy="12" r="8.500"/></svg><span>บริการ</span><kbd>S</kbd>
+          </button>
+          <button type="button" class="tool" data-tool="table" title="ดูตาราง ARP, MAC, Routing และ NAT (B)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM4 10h16M4 14.500h16M10 5v14"/></svg><span>ดูตาราง</span><kbd>B</kbd>
+          </button>
+          <button type="button" class="tool" id="btn-audit" title="ตรวจทั้งระบบ (K)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7.500 3v5.500c0 4.500-3 7.500-7.500 9.500-4.500-2-7.500-5-7.500-9.500V6zM8.500 12l2.500 2.500 4.500-5"/></svg><span>ตรวจระบบ</span><kbd>K</kbd>
+          </button>
+          <button type="button" class="tool" id="btn-subnet" title="คำนวณ Subnet (U)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5zM8 6.500h8v3H8zM8.500 13.500h.01M12 13.500h.01M15.500 13.500h.01M8.500 17h.01M12 17h.01M15.500 17h.01"/></svg><span>Subnet</span><kbd>U</kbd>
+          </button>
+          <button type="button" class="tool" id="btn-plan" title="ตาราง IP ทั้งแล็บ (I)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4.500 6h.01M4.500 12h.01M4.500 18h.01"/></svg><span>ตาราง IP</span><kbd>I</kbd>
+          </button>
+        </div>
+      </div>
+      <section class="device-menu" id="device-menu" aria-label="เมนูอุปกรณ์" hidden>
+        <div class="menu-head">
+          <h2>อุปกรณ์</h2>
+          <button type="button" id="menu-close" aria-label="ปิดเมนูอุปกรณ์">×</button>
+          <input type="search" id="device-search" placeholder="ค้นหาอุปกรณ์" aria-label="ค้นหาอุปกรณ์" autocomplete="off">
+        </div>
+        <div class="devices" id="device-list"></div>
+        <p class="palette-note" id="device-note">ลากไปวาง หรือคลิกเพื่อเพิ่ม</p>
+      </section>
+    </aside>
+
+    <section class="stage" id="stage">
+      <svg id="canvas" data-tool="select" tabindex="0" role="application" aria-label="พื้นที่ต่อเครือข่าย ใช้ลูกศรเลือกอุปกรณ์ กด Enter เพื่อตั้งค่า กด F1 ดูคีย์ลัด">
+        <defs>
+          <pattern id="grid" width="168" height="168" patternUnits="userSpaceOnUse"><circle cx="20" cy="34" r="1" class="grid-dot"/><circle cx="96" cy="14" r="1.500" class="grid-dot"/><circle cx="142" cy="82" r=".9" class="grid-dot"/><circle cx="60" cy="104" r="1.200" class="grid-dot"/><circle cx="118" cy="146" r=".8" class="grid-dot"/></pattern><radialGradient id="orb-pc" cx=".36" cy=".3" r=".8"><stop offset="0" stop-color="#d9ecff"/><stop offset=".42" stop-color="#4a7dff"/><stop offset="1" stop-color="#1a1547"/></radialGradient><radialGradient id="glow-pc"><stop offset=".45" stop-color="#4a7dff" stop-opacity=".75"/><stop offset="1" stop-color="#4a7dff" stop-opacity="0"/></radialGradient><radialGradient id="orb-laptop" cx=".36" cy=".3" r=".8"><stop offset="0" stop-color="#d5fff4"/><stop offset=".42" stop-color="#1f9fa6"/><stop offset="1" stop-color="#1a1547"/></radialGradient><radialGradient id="glow-laptop"><stop offset=".45" stop-color="#1f9fa6" stop-opacity=".75"/><stop offset="1" stop-color="#1f9fa6" stop-opacity="0"/></radialGradient><radialGradient id="orb-server" cx=".36" cy=".3" r=".8"><stop offset="0" stop-color="#fff0c9"/><stop offset=".42" stop-color="#e08a1e"/><stop offset="1" stop-color="#1a1547"/></radialGradient><radialGradient id="glow-server"><stop offset=".45" stop-color="#e08a1e" stop-opacity=".75"/><stop offset="1" stop-color="#e08a1e" stop-opacity="0"/></radialGradient><radialGradient id="orb-hub" cx=".36" cy=".3" r=".8"><stop offset="0" stop-color="#ffe0d2"/><stop offset=".42" stop-color="#d9573a"/><stop offset="1" stop-color="#1a1547"/></radialGradient><radialGradient id="glow-hub"><stop offset=".45" stop-color="#d9573a" stop-opacity=".75"/><stop offset="1" stop-color="#d9573a" stop-opacity="0"/></radialGradient><radialGradient id="orb-switch" cx=".36" cy=".3" r=".8"><stop offset="0" stop-color="#dcffe0"/><stop offset=".42" stop-color="#279a6c"/><stop offset="1" stop-color="#1a1547"/></radialGradient><radialGradient id="glow-switch"><stop offset=".45" stop-color="#279a6c" stop-opacity=".75"/><stop offset="1" stop-color="#279a6c" stop-opacity="0"/></radialGradient><radialGradient id="orb-router" cx=".36" cy=".3" r=".8"><stop offset="0" stop-color="#ffe0f4"/><stop offset=".42" stop-color="#c23f93"/><stop offset="1" stop-color="#1a1547"/></radialGradient><radialGradient id="glow-router"><stop offset=".45" stop-color="#c23f93" stop-opacity=".75"/><stop offset="1" stop-color="#c23f93" stop-opacity="0"/></radialGradient><radialGradient id="orb-smart" cx=".36" cy=".3" r=".8"><stop offset="0" stop-color="#f3ffd6"/><stop offset=".42" stop-color="#7da82a"/><stop offset="1" stop-color="#1a1547"/></radialGradient><radialGradient id="glow-smart"><stop offset=".45" stop-color="#7da82a" stop-opacity=".75"/><stop offset="1" stop-color="#7da82a" stop-opacity="0"/></radialGradient><radialGradient id="orb-ap" cx=".36" cy=".3" r=".8"><stop offset="0" stop-color="#ebe0ff"/><stop offset=".42" stop-color="#7a4fe0"/><stop offset="1" stop-color="#1a1547"/></radialGradient><radialGradient id="glow-ap"><stop offset=".45" stop-color="#7a4fe0" stop-opacity=".75"/><stop offset="1" stop-color="#7a4fe0" stop-opacity="0"/></radialGradient>
+          <symbol id="ico-note" overflow="visible"><path d="M-20-20h40v28L8 20h-28z" fill="#ffe08f"/><path d="M20 8L8 20V8z" fill="#d9a94a"/><path d="M-12-9h24M-12-1h24M-12 7h12" fill="none" stroke="#4a3418" stroke-width="2.6" stroke-linecap="round"/></symbol>
+          <symbol id="ico-pc" overflow="visible"><circle r="40" fill="url(#glow-pc)"/><circle r="25" fill="url(#orb-pc)"/><circle r="25" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="1.2"/><path d="M-12-11h24v16h-24zM-6 11h12M0 5v6" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+          <symbol id="ico-hub" overflow="visible"><circle r="40" fill="url(#glow-hub)"/><circle r="25" fill="url(#orb-hub)"/><circle r="25" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="1.2"/><path d="M0 1V-11M0 1l10 7M0 1l-10 7M0-11h.1M10 8h.1M-10 8h.1" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+          <symbol id="ico-switch" overflow="visible"><circle r="40" fill="url(#glow-switch)"/><circle r="25" fill="url(#orb-switch)"/><circle r="25" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="1.2"/><path d="M-12-5h22M5-10l5 5-5 5M12 6h-22M-5 1l-5 5 5 5" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+          <symbol id="ico-laptop" overflow="visible"><circle r="40" fill="url(#glow-laptop)"/><circle r="25" fill="url(#orb-laptop)"/><circle r="25" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="1.2"/><path d="M-10-9h20v13h-20zM-15 9h30" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+          <symbol id="ico-server" overflow="visible"><circle r="40" fill="url(#glow-server)"/><circle r="25" fill="url(#orb-server)"/><circle r="25" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="1.2"/><path d="M-9-13h18v26h-18zM-4-7h8M-4 0h8M-4 7h.1" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+          <symbol id="ico-ap" overflow="visible"><circle r="40" fill="url(#glow-ap)"/><circle r="25" fill="url(#orb-ap)"/><circle r="25" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="1.2"/><path d="M-13-3a18 18 0 0 1 26 0M-7 3a10 10 0 0 1 14 0M0 9h.1" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+          <symbol id="ico-router" overflow="visible"><circle r="40" fill="url(#glow-router)"/><circle r="25" fill="url(#orb-router)"/><circle r="25" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="1.2"/><path d="M0-4v-9M-4-9l4-4 4 4M0 4v9M-4 9l4 4 4-4M-4 0h-9M-9-4l-4 4 4 4M4 0h9M9-4l4 4-4 4" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+        </defs>
+        <g id="viewport">
+          <rect id="grid-bg" x="-6000" y="-6000" width="12000" height="12000" fill="url(#grid)"/>
+          <g id="layer-range"></g>
+          <g id="layer-notes"></g>
+          <g id="layer-links"></g>
+          <g id="layer-path"></g>
+          <line id="ghost-link" hidden></line>
+          <g id="layer-devices"></g>
+          <g id="layer-marks"></g>
+          <g id="layer-packets"></g>
+          <rect id="select-box" rx="6" hidden></rect>
+        </g>
+      </svg>
+      <div class="empty-hint" id="empty-hint">
+        <strong>เริ่มต่อเครือข่ายแรกของคุณ</strong>
+        <span>ลาก PC และ Switch จากเมนูอุปกรณ์ด้านซ้ายมาวางตรงนี้ แล้วใช้ “เดินสาย” เชื่อมกัน</span>
+        <button type="button" id="btn-demo-2">เปิดแล็บตัวอย่าง</button>
+      </div>
+      <div class="zoom">
+        <button type="button" id="zoom-out" aria-label="ซูมออก">−</button>
+        <button type="button" id="zoom-fit" aria-label="จัดให้พอดีจอ">พอดีจอ</button>
+        <button type="button" id="zoom-in" aria-label="ซูมเข้า">+</button>
+      </div>
+    </section>
+
+    <button type="button" class="events-fold" id="events-fold" aria-controls="events-panel" aria-expanded="true" aria-label="ย่อแผงการเดินทางของข้อมูล" title="ย่อแผง">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+    </button>
+    <aside class="events" id="events-panel" aria-label="การเดินทางของข้อมูล">
+      <section class="lesson-card" id="lesson-card" aria-label="บทเรียนปัจจุบัน" hidden></section>
+      <section class="lesson-card trace-card" id="trace-card" aria-label="ผลตรวจเส้นทาง" hidden></section>
+      <div class="events-head">
+        <h2>การเดินทางของข้อมูล</h2>
+        <button type="button" id="events-toggle" aria-expanded="false">แสดง</button>
+        <button type="button" id="sim-reset" title="ล้างรายการ เฟรมที่ค้าง และตาราง ARP/MAC">รีเซ็ต</button>
+      </div>
+      <div class="sim-controls" id="sim-controls" hidden>
+        <button type="button" id="sim-step" class="primary">ขั้นถัดไป</button>
+        <button type="button" id="sim-play">เล่นต่อเนื่อง</button>
+        <button type="button" id="sim-drop" title="เฟรมที่กำลังจะวิ่งในขั้นนี้จะหายกลางทาง ใช้ดูว่า TCP ส่งซ้ำอย่างไร">ทำเฟรมหายในขั้นนี้</button>
+        <label>ความเร็ว <input type="range" id="sim-speed" min="1" max="5" value="3"></label>
+        <p id="sim-state"></p>
+      </div>
+      <div class="filters">
+        <label><input type="checkbox" id="filter-arp" checked><i class="arp"></i>ARP</label>
+        <label><input type="checkbox" id="filter-icmp" checked><i class="icmp"></i>ICMP</label>
+        <label><input type="checkbox" id="filter-dhcp" checked><i class="dhcp"></i>DHCP</label>
+        <label><input type="checkbox" id="filter-dns" checked><i class="dns"></i>DNS</label>
+        <label><input type="checkbox" id="filter-tcp" checked><i class="tcp"></i>TCP</label>
+        <label><input type="checkbox" id="filter-http" checked><i class="http"></i>HTTP</label>
+        <label><input type="checkbox" id="filter-tls" checked><i class="tls"></i>TLS</label>
+        <label><input type="checkbox" id="filter-ipv6" checked><i class="ipv6"></i>IPv6</label>
+        <label><input type="checkbox" id="filter-vpn" checked><i class="vpn"></i>VPN</label>
+        <label><input type="checkbox" id="filter-routing" checked><i class="routing"></i>RIP/OSPF/BGP</label>
+      </div>
+      <div class="event-scroll" id="event-scroll">
+        <table>
+          <thead><tr><th>ขั้น</th><th>จาก</th><th>ถึง</th><th>ชนิด</th><th>ผล</th></tr></thead>
+          <tbody id="event-body"></tbody>
+        </table>
+        <p class="event-empty" id="event-empty">ยังไม่มีข้อมูลวิ่ง ลองใช้ “ทดสอบ Ping” คลิก PC ต้นทาง แล้วคลิก PC ปลายทาง</p>
+      </div>
+      <div class="event-detail" id="event-detail" hidden></div>
+    </aside>
+  </main>
+
+  <footer class="statusbar">
+    <span id="status-hint"></span>
+    <div id="selection-bar" class="selection-bar" role="group" aria-label="จัดการสิ่งที่เลือก" hidden>
+      <strong id="selection-text"></strong>
+      <button type="button" id="sel-open">ตั้งค่า</button>
+      <button type="button" id="sel-duplicate" title="ทำสำเนา (Ctrl+D)">ทำสำเนา</button>
+      <button type="button" id="sel-copy" title="คัดลอก (Ctrl+C)">คัดลอก</button>
+      <button type="button" id="sel-paste" title="วาง (Ctrl+V)">วาง</button>
+      <button type="button" id="sel-delete" class="danger" title="ลบ (Delete)">ลบ</button>
+    </div>
+    <span id="status-count"></span>
+    <span id="status-save"></span>
+    <span id="status-zoom">100%</span>
+    <button type="button" id="btn-keys" title="คีย์ลัด (F1)">คีย์ลัด</button>
+  </footer>
+
+  <dialog id="device-dialog" class="dialog">
+    <header><h3 id="dd-title"></h3><button type="button" class="dialog-close" data-close aria-label="ปิด">×</button></header>
+    <div class="tabs" id="dd-tabs" role="tablist"></div>
+    <div class="dialog-body" id="dd-body"></div>
+  </dialog>
+
+  <dialog id="labs-dialog" class="dialog">
+    <header><h3>บันทึก / เปิดแล็บบนเซิร์ฟเวอร์</h3><button type="button" class="dialog-close" data-close aria-label="ปิด">×</button></header>
+    <div class="dialog-body">
+      <form id="lab-save-form" class="save-row">
+        <label for="lab-name">ชื่อแล็บ</label>
+        <input id="lab-name" maxlength="60" placeholder="เช่น แล็บ Switch ห้อง 1" autocomplete="off" required>
+        <button type="submit" class="primary">บันทึก</button>
+      </form>
+      <div id="labs-list" class="labs-list"></div>
+      <button type="button" id="btn-trash" class="trash-toggle" aria-expanded="false" aria-controls="trash">ถังขยะ</button>
+      <section id="trash" aria-label="ถังขยะ" hidden>
+        <p class="muted trash-note">เก็บแล็บที่ถูกลบ และ 10 ฉบับล่าสุดของแต่ละแล็บก่อนถูกบันทึกทับ รวมไม่เกิน 300 รายการ</p>
+        <div id="trash-list" class="labs-list"></div>
+      </section>
+    </div>
+  </dialog>
+
+  <dialog id="lessons-dialog" class="dialog">
+    <header><h3>บทเรียน</h3><button type="button" class="dialog-close" data-close aria-label="ปิด">×</button></header>
+    <div class="dialog-body">
+      <form id="learner-form" class="save-row learner-row">
+        <label for="learner-name">ชื่อผู้เรียน</label>
+        <input id="learner-name" maxlength="40" placeholder="ใส่ชื่อเพื่อเรียนต่อจากเครื่องอื่นได้" autocomplete="off" required>
+        <button type="submit" class="primary" id="learner-submit">ใช้ชื่อนี้</button>
+      </form>
+      <p class="muted learner-note" id="learner-note">ไม่มีรหัสผ่าน ใครใส่ชื่อเดียวกันจะเห็นและใช้ความคืบหน้าชุดเดียวกัน</p>
+      <div id="learner-info" class="learner-info" hidden>
+        <div><strong id="learner-current"></strong><small id="learner-sync" role="status"></small></div>
+        <button type="button" id="learner-logout">เปลี่ยนผู้เรียน</button>
+      </div>
+      <p class="muted" id="lessons-progress"></p>
+      <ol class="lesson-list" id="lesson-list"></ol>
+      <p class="muted dialog-foot"><a href="teacher.html" target="_blank" rel="noopener">หน้าสรุปสำหรับผู้สอน</a></p>
+    </div>
+  </dialog>
+
+  <dialog id="rooms-dialog" class="dialog">
+    <header><h3>ทำแล็บร่วมกัน</h3><button type="button" class="dialog-close" data-close aria-label="ปิด">×</button></header>
+    <div class="dialog-body">
+      <section id="room-out">
+        <form id="room-form" class="room-form">
+          <label for="room-user">ชื่อของคุณ</label>
+          <input id="room-user" maxlength="40" autocomplete="off" required>
+          <label for="room-name">ชื่อห้อง</label>
+          <input id="room-name" maxlength="40" placeholder="เช่น กลุ่ม 1" autocomplete="off" required>
+          <button type="submit" class="primary" id="room-submit">สร้างหรือเข้าห้อง</button>
+        </form>
+        <p class="muted learner-note">ห้องใหม่จะเริ่มจากแล็บที่คุณเปิดอยู่ ทุกคนที่เข้าถึงเซิร์ฟเวอร์เข้าห้องและแก้แล็บได้</p>
+        <div id="room-list" class="labs-list"></div>
+      </section>
+      <section id="room-in" hidden>
+        <div class="learner-info">
+          <div><strong id="room-current"></strong><small id="room-state" role="status"></small></div>
+          <button type="button" id="room-help" class="primary" hidden>เข้าไปช่วยแก้</button>
+          <button type="button" id="room-leave">ออกจากห้อง</button>
+        </div>
+        <h4 class="section-title">คนในห้อง</h4>
+        <ul id="room-members" class="room-members"></ul>
+        <p class="muted">อุปกรณ์ สาย และค่าที่ตั้งจะตรงกันทุกเครื่อง ส่วนข้อมูลที่วิ่ง ตาราง ARP/MAC และ Command Prompt เป็นของแต่ละคน</p>
+      </section>
+    </div>
+  </dialog>
+
+  <dialog id="demo-dialog" class="dialog">
+    <header><h3>เลือกแล็บตัวอย่าง</h3><button type="button" class="dialog-close" data-close aria-label="ปิด">×</button></header>
+    <div class="dialog-body demo-list" id="demo-list"></div>
+  </dialog>
+
+  <dialog id="link-dialog" class="dialog">
+    <header><h3 id="ld-title"></h3><button type="button" class="dialog-close" data-close aria-label="ปิด">×</button></header>
+    <div class="dialog-body" id="ld-body"></div>
+  </dialog>
+
+  <dialog id="faults-dialog" class="dialog">
+    <header><h3>หาจุดเสีย</h3><button type="button" class="dialog-close" data-close aria-label="ปิด">×</button></header>
+    <div class="dialog-body">
+      <p id="faults-solved"></p>
+      <div class="choice" id="fault-count" role="radiogroup" aria-label="จำนวนจุดเสีย"></div>
+      <div class="demo-list" id="fault-list"></div>
+      <form id="fault-code-form" class="save-row fault-code">
+        <label for="fault-code">รหัสโจทย์</label>
+        <input id="fault-code" placeholder="เช่น office-2-48213" autocomplete="off" spellcheck="false" maxlength="40" required>
+        <button type="submit" class="primary">เปิด</button>
+      </form>
+      <div class="form-error" id="fault-code-error" role="alert"></div>
+      <p class="muted">รหัสเดียวกันได้จุดเสียเดียวกันทุกเครื่อง ผู้สอนจึงให้ทั้งห้องแข่งกันแก้โจทย์เดียวกันได้</p>
+    </div>
+  </dialog>
+
+  <dialog id="tools-dialog" class="dialog">
+    <header><h3 id="td-title"></h3><button type="button" class="dialog-close" data-close aria-label="ปิด">×</button></header>
+    <div class="dialog-body" id="td-body"></div>
+  </dialog>
+
+  <dialog id="keys-dialog" class="dialog">
+    <header><h3>คีย์ลัด</h3><button type="button" class="dialog-close" data-close aria-label="ปิด">×</button></header>
+    <div class="dialog-body">
+      <dl class="keys">
+        <div><dt>Tab</dt><dd>ไปที่ผัง หรือปุ่มถัดไป</dd></div>
+        <div><dt>ลูกศร</dt><dd>เลือกอุปกรณ์ที่อยู่ทิศนั้น</dd></div>
+        <div><dt>Shift + ลูกศร</dt><dd>เลือกเพิ่มทีละชิ้น</dd></div>
+        <div><dt>Ctrl + ลูกศร</dt><dd>ย้ายสิ่งที่เลือก</dd></div>
+        <div><dt>Enter</dt><dd>ตั้งค่าอุปกรณ์หรือสายที่เลือก หรือใช้เครื่องมือ</dd></div>
+        <div><dt>L</dt><dd>เลือกสายของอุปกรณ์ทีละเส้น</dd></div>
+        <div><dt>Delete</dt><dd>ลบสิ่งที่เลือก</dd></div>
+        <div><dt>Esc</dt><dd>ยกเลิก</dd></div>
+        <div><dt>V  M  C  P  D</dt><dd>เลือก, เลือกหลายชิ้น, เดินสาย, Ping, ลบ</dd></div>
+        <div><dt>E</dt><dd>เปิดหรือปิดเมนูอุปกรณ์</dd></div>
+        <div><dt>N  A</dt><dd>เพิ่มโน้ต, วาดกรอบพื้นที่</dd></div>
+        <div><dt>T  S  B</dt><dd>ตรวจเส้นทาง, ทดสอบบริการ, ดูตาราง</dd></div>
+        <div><dt>K  U  I</dt><dd>ตรวจทั้งระบบ, คำนวณ Subnet, ตาราง IP</dd></div>
+        <div><dt>Ctrl + A</dt><dd>เลือกทั้งหมด</dd></div>
+        <div><dt>Ctrl + C  X  V</dt><dd>คัดลอก, ตัด, วาง</dd></div>
+        <div><dt>Ctrl + D</dt><dd>ทำสำเนา</dd></div>
+        <div><dt>Ctrl + Z  Y</dt><dd>ย้อนกลับ, ทำซ้ำ</dd></div>
+        <div><dt>+  −  F</dt><dd>ซูมเข้า, ซูมออก, พอดีจอ</dd></div>
+        <div><dt>F1 หรือ ?</dt><dd>เปิดหน้านี้</dd></div>
+      </dl>
+      <p class="muted">แท็บคำสั่งของ Router และ Switch: Tab เติมคำ, ? ดูคำสั่งที่ใช้ได้, ลูกศรขึ้นลงเรียกคำสั่งเดิม</p>
+      <p class="muted">จอสัมผัส: แตะสองครั้งเพื่อตั้งค่า ใช้สองนิ้วเพื่อซูมและเลื่อนจอ</p>
+    </div>
+  </dialog>
+
+  <div class="visually-hidden" id="live" role="status" aria-live="polite"></div>
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+
+  <script src="js/engine.js"></script>
+  <script src="js/ipv6.js"></script>
+  <script src="js/devices.js"></script>
+  <script src="js/tools.js"></script>
+  <script src="js/lessons.js"></script>
+  <script src="js/faults.js"></script>
+  <script src="js/collab.js"></script>
+  <script src="js/console.js"></script>
+  <script src="js/cli.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
