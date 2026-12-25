@@ -9,7 +9,7 @@
   const { NL } = window;
   let custom = [];   // โจทย์ของผู้สอน ตามที่เก็บบนเซิร์ฟเวอร์
   let LESSONS = NL.LESSONS;  // โจทย์ของผู้สอน + บทเรียนในตัว
-  const TABS = ['board', 'stuck', 'due', 'lessons', 'rooms', 'backup'];
+  const TABS = ['board', 'stuck', 'due', 'lessons', 'rooms', 'classcode', 'backup'];
   let tab = 'board';
   let rules = {};  // คะแนนเต็มและกำหนดส่ง {รหัสบท: {points, due, late}}
   const $ = (id) => document.getElementById(id);
@@ -24,15 +24,18 @@
     return node;
   }
 
-  /** ข้อมูลที่ทุกคนอ่านได้ เช่น แล็บและโจทย์ */
+  /** ข้อมูลที่ทุกคนในชั้นเรียนอ่านได้ เช่น แล็บและโจทย์ (ผู้สอนใช้ token แทนรหัสชั้นเรียน) */
   async function open(path) {
     let data = null;
+    let status = 0;
     try {
-      data = await (await fetch('/api/' + path)).json();
+      const res = await fetch('/api/' + path, { headers: token ? { Authorization: 'Bearer ' + token } : {} });
+      status = res.status;
+      data = await res.json();
     } catch (err) {
       throw new Error('ติดต่อเซิร์ฟเวอร์ไม่ได้');
     }
-    if (!data.ok) throw new Error(data.error);
+    if (!data.ok) throw Object.assign(new Error(data.error), { status });
     return data;
   }
 
@@ -59,8 +62,11 @@
   }
 
   /* ---------- หน้าใส่รหัส ---------- */
-  function showGate(action, text) {
+  function showGate(action, text, needsCode) {
     gateAction = action;
+    $('gate-code').hidden = $('gate-code-label').hidden = !needsCode;
+    $('gate-code').required = Boolean(needsCode);
+    $('gate-code').value = '';
     clearInterval(timer);
     if ($('detail').open) $('detail').close();
     for (const id of [...TABS, 'status', 'teacher-actions', 'teacher-tabs']) $(id).hidden = true;
@@ -85,7 +91,7 @@
       const info = await api('');
       if (info.configured) showGate('login', 'ใส่รหัสที่ตั้งไว้บนเซิร์ฟเวอร์นี้');
       else {
-        showGate('setup', 'ยังไม่ได้ตั้งรหัส ใช้อย่างน้อย 6 ตัว');
+        showGate('setup', 'ยังไม่ได้ตั้งรหัส ใช้อย่างน้อย 6 ตัว', info.needsCode);
         if (!info.canSetup) {
           $('gate-form').hidden = true;
           $('gate-text').textContent = 'ยังไม่ได้ตั้งรหัส ให้เปิดหน้านี้ผ่าน http://localhost บนเครื่องที่รันเซิร์ฟเวอร์ แล้วตั้งรหัสครั้งแรกที่นั่น';
@@ -103,7 +109,7 @@
     submit.disabled = true;
     $('gate-error').textContent = '';
     try {
-      const data = await api('/' + gateAction, { method: 'POST', body: { password: $('gate-password').value } });
+      const data = await api('/' + gateAction, { method: 'POST', body: { password: $('gate-password').value, ...(gateAction === 'setup' ? { setupCode: $('gate-code').value } : {}) } });
       setToken(data.token);
       await openBoard();
     } catch (err) {
@@ -119,6 +125,13 @@
   async function openBoard() {
     $('gate').hidden = true;
     $('gate-password').value = '';
+    $('gate-code').value = '';
+    try {
+      const info = await api('/class');
+      if (info.online && !info.code) tab = 'classcode'; // ผู้เรียนยังเข้าไม่ได้จนกว่าจะตั้ง
+    } catch (err) {
+      // refresh ใน showTab จัดการเรื่องหมดเวลาหรือเซิร์ฟเวอร์ไม่ตอบ
+    }
     for (const id of ['status', 'teacher-actions', 'teacher-tabs']) $(id).hidden = false;
     clearInterval(timer);
     timer = setInterval(refresh, 30000);
@@ -145,6 +158,8 @@
         else renderStuck();
       } else if (tab === 'due') {
         if (!draft) renderDue();
+      } else if (tab === 'classcode') {
+        renderClass(await api('/class'));
       } else if (tab === 'backup') {
         renderCounts((await api('/data')).counts);
       } else if (tab === 'rooms') {
@@ -602,6 +617,55 @@
     } finally {
       $('a-send').disabled = false;
     }
+  });
+
+  /* ---------- รหัสชั้นเรียน ---------- */
+  let classInfo = null;
+
+  function renderClass(info) {
+    const typing = classInfo && $('c-code').value !== classInfo.code; // กำลังพิมพ์รหัสใหม่อยู่ ห้ามทับ
+    classInfo = info;
+    if (!typing) $('c-code').value = info.code;
+    $('c-state').textContent = info.code
+      ? `ใช้รหัสอยู่ บอกรหัสนี้กับผู้เรียน: ${info.code}`
+      : info.online ? 'ยังไม่ได้ตั้งรหัส ผู้เรียนจึงยังใช้ข้อมูลบนเซิร์ฟเวอร์ไม่ได้' : 'ไม่ได้ใช้รหัส ทุกเครื่องที่เปิดเว็บนี้ได้ดู แก้ และลบแล็บได้';
+    $('c-note').textContent = `ผู้เรียนใส่ครั้งเดียวต่อเบราว์เซอร์ พิมพ์เล็กหรือใหญ่ก็ได้ ถ้าเปลี่ยนรหัส ทุกคนต้องใส่ใหม่${info.online ? ' เซิร์ฟเวอร์นี้อยู่บนอินเทอร์เน็ต จึงปิดการใช้รหัสไม่ได้' : ''}`;
+    $('c-off').hidden = info.online || !info.code;
+  }
+
+  async function saveClass(code, text) {
+    $('c-save').disabled = $('c-off').disabled = true;
+    $('c-result').textContent = '';
+    try {
+      const info = await api('/class', { method: 'POST', body: { code } });
+      classInfo = null;
+      renderClass(info);
+      $('c-result').textContent = text;
+    } catch (err) {
+      $('c-result').textContent = err.message;
+      if (err.status === 401) await refresh();
+    } finally {
+      $('c-save').disabled = $('c-off').disabled = false;
+    }
+  }
+
+  $('c-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const code = $('c-code').value.trim();
+    if (classInfo && classInfo.code && code !== classInfo.code && !window.confirm('เปลี่ยนรหัสชั้นเรียนใช่ไหม? ผู้เรียนทุกคนต้องใส่รหัสใหม่')) return;
+    saveClass(code, 'บันทึกรหัสแล้ว');
+  });
+  $('c-off').addEventListener('click', () => {
+    if (window.confirm('ปิดการใช้รหัสใช่ไหม? ทุกเครื่องที่เปิดเว็บนี้ได้จะดู แก้ และลบแล็บได้')) saveClass('', 'ปิดการใช้รหัสแล้ว');
+  });
+  $('c-random').addEventListener('click', () => {
+    const letters = 'abcdefghjkmnpqrstuvwxyz23456789'; // ไม่มีตัวที่อ่านสับสน เช่น 0 o 1 l i
+    const pick = () => {
+      let value;
+      do [value] = crypto.getRandomValues(new Uint8Array(1)); while (value >= letters.length * 8);
+      return letters[value % letters.length];
+    };
+    $('c-code').value = Array.from({ length: 8 }, pick).join('');
   });
 
   /* ---------- สำรองข้อมูล ---------- */

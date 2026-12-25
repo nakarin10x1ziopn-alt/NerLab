@@ -96,7 +96,7 @@
 .assign-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
 .assign-row label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 #a-new { width: 240px; }
-#a-result:empty, #b-result:empty { display: none; }
+#a-result:empty, #b-result:empty, #c-result:empty { display: none; }
 #r-rows .who label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 #r-rows .who span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 #r-rows input { flex: none; width: 18px; height: 18px; accent-color: var(--primary); }

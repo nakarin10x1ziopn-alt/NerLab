@@ -135,11 +135,12 @@
       applyView();
       return;
     }
-    const side = (d) => (d.area ? d.area.w / 2 + 12 : d.type === 'note' ? 100 : 80);
+    const side = (d) => (d.area ? d.area.w / 2 + 12 : d.type === 'note' ? lookOf(d).width / 2 + 10 : 80);
     const minX = Math.min(...devices.map((d) => d.x - side(d)));
     const maxX = Math.max(...devices.map((d) => d.x + side(d)));
-    const minY = Math.min(...devices.map((d) => d.y - (d.area ? d.area.h / 2 + 12 : 60)));
-    const maxY = Math.max(...devices.map((d) => d.y + (d.area ? d.area.h / 2 + 12 : 90)));
+    const tall = (d, normal) => (d.area ? d.area.h / 2 + 12 : d.type === 'note' ? Math.max(normal, (noteHeights.get(noteKey(d)) || 0) / 2 + 12) : normal);
+    const minY = Math.min(...devices.map((d) => d.y - tall(d, 60)));
+    const maxY = Math.max(...devices.map((d) => d.y + tall(d, 90)));
     const fit = Math.min(rect.width / (maxX - minX), rect.height / (maxY - minY));
     const scale = Math.min(1.25, Math.max(MIN_ZOOM, fit));
     state.view = {
@@ -263,8 +264,60 @@
   /** ที่อยู่ IPv6 ยาวเกินที่ว่างใต้อุปกรณ์ จึงเหลือแค่ต้นกับท้าย (แท็บ IPv6 แสดงเต็ม) */
   const shortV6 = (addr) => (addr.length > 22 ? `${addr.slice(0, 13)}…${addr.slice(-4)}` : addr);
 
-  const NOTE_WIDTH = 180;
-  const noteHeights = new Map(); // ข้อความ -> ความสูง วัดครั้งเดียวต่อข้อความ
+  const noteHeights = new Map(); // ข้อความและรูปแบบ -> ความสูง วัดครั้งเดียวต่อแบบ
+  // ชื่อสี: [ชื่อที่แสดง, สีกระดาษโน้ต, สีกรอบพื้นที่]
+  const NOTE_PAPERS = {
+    yellow: ['เหลือง', '#ffe9ad', '#ffd98a'],
+    orange: ['ส้ม', '#ffc999', '#ffb877'],
+    red: ['แดง', '#ffb3b3', '#ff8f8f'],
+    pink: ['ชมพู', '#ffd0df', '#ff9fc0'],
+    purple: ['ม่วง', '#e2d0ff', '#c9a8ff'],
+    blue: ['ฟ้า', '#cfe3ff', '#9cc8ff'],
+    teal: ['เขียวน้ำทะเล', '#bdeeea', '#7fe0d8'],
+    green: ['เขียว', '#cdf3d3', '#8fe8a4'],
+    white: ['ขาว', '#ffffff', '#ffffff'],
+    dark: ['เข้ม', '#1b1436', '#8f86c9'],
+    clear: ['ไม่มีกระดาษ', 'transparent', '#ffffff'],
+  };
+  const NOTE_FONTS = {
+    sarabun: ['สารบรรณ', 'อ่านง่าย', 'var(--font)'],
+    fahkwang: ['ฟ้ากว้าง', 'หัวเรื่อง', '"NL Fahkwang", var(--font)'],
+    mali: ['มะลิ', 'ลายมือ', '"NL Mali", var(--font)'],
+    chakra: ['จักรเพชร', 'เหลี่ยม', '"NL Chakra", var(--font)'],
+    k2d: ['เคทูดี', 'โค้งมน', '"NL K2D", var(--font)'],
+    koho: ['โคโฮ', 'ทันสมัย', '"NL KoHo", var(--font)'],
+    kodchasal: ['คชสาร', 'กว้าง', '"NL Kodchasal", var(--font)'],
+    niramit: ['นิรมิต', 'ทางการ', '"NL Niramit", var(--font)'],
+    mono: ['ตัวพิมพ์ดีด', 'IP และคำสั่ง', 'var(--mono), var(--font)'],
+  };
+  const paperOf = (color, forArea) => (NOTE_PAPERS[color] ? NOTE_PAPERS[color][forArea ? 2 : 1] : color);
+  const lookOf = (dev) => ({ ...NL.NOTE_DEFAULT, ...dev.look });
+
+  /** ความสว่างของสีแบบที่ตาเห็น 0 ถึง 1 */
+  function luminance(hex) {
+    const part = (at) => {
+      const value = parseInt(hex.slice(at, at + 2), 16) / 255;
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * part(1) + 0.7152 * part(3) + 0.0722 * part(5);
+  }
+
+  /** สีตัวอักษรอัตโนมัติ เลือกเข้มหรือขาวตามสีพื้น */
+  const inkOn = (paper) => (paper === 'transparent' || luminance(paper) < 0.24 ? '#ffffff' : '#2a1b4a');
+
+  function styleNote(node, look, paper) {
+    Object.assign(node.style, {
+      fontFamily: NOTE_FONTS[look.font][2],
+      fontSize: `${look.size}px`,
+      fontWeight: look.bold ? '700' : '400',
+      fontStyle: look.italic ? 'italic' : 'normal',
+      textDecoration: look.underline ? 'underline' : 'none',
+      textAlign: look.align,
+      color: look.ink || inkOn(paper),
+    });
+  }
+
+  const noteKey = (dev) => JSON.stringify([dev.text, dev.look]);
 
   /** โน้ตอยู่ใต้สายและอุปกรณ์ ใช้ HTML เพื่อให้ตัดบรรทัดภาษาไทยได้ถูก */
   function renderNotes() {
@@ -274,15 +327,18 @@
     for (const dev of areas) renderArea(dev);
     for (const dev of net.devices.values()) {
       if (dev.type !== 'note' || dev.area) continue;
-      const g = svg('g', { class: `note ${dev.color}${isSelected('device', dev.id) ? ' selected' : ''}`, 'data-device': dev.id, transform: `translate(${dev.x} ${dev.y})` }, layerNotes);
-      const paper = svg('rect', { x: -NOTE_WIDTH / 2, width: NOTE_WIDTH, rx: 10, class: 'paper' }, g);
-      const holder = svg('foreignObject', { x: -NOTE_WIDTH / 2, width: NOTE_WIDTH, height: 1000 }, g);
+      const look = lookOf(dev);
+      const fill = paperOf(dev.color);
+      const g = svg('g', { class: `note ${NOTE_PAPERS[dev.color] ? dev.color : 'own'}${isSelected('device', dev.id) ? ' selected' : ''}`, 'data-device': dev.id, transform: `translate(${dev.x} ${dev.y})` }, layerNotes);
+      const paper = svg('rect', { x: -look.width / 2, width: look.width, rx: 10, class: 'paper', style: `fill: ${fill}` }, g);
+      const holder = svg('foreignObject', { x: -look.width / 2, width: look.width, height: 1000 }, g);
       const content = el('div', { className: dev.text ? 'note-text' : 'note-text blank', textContent: dev.text || 'โน้ตว่าง ดับเบิลคลิกเพื่อพิมพ์' });
+      styleNote(content, look, fill);
       holder.append(content);
-      let height = noteHeights.get(dev.text);
+      let height = noteHeights.get(noteKey(dev));
       if (!height) {
         height = content.offsetHeight;
-        if (height) noteHeights.set(dev.text, height);
+        if (height) noteHeights.set(noteKey(dev), height);
       }
       for (const node of [paper, holder]) {
         node.setAttribute('y', -height / 2);
@@ -295,7 +351,7 @@
   function renderArea(dev) {
     const { w, h } = dev.area;
     const chosen = isSelected('device', dev.id);
-    const g = svg('g', { class: `area ${dev.color}${chosen ? ' selected' : ''}`, 'data-device': dev.id, transform: `translate(${dev.x} ${dev.y})` }, layerNotes);
+    const g = svg('g', { class: `area${chosen ? ' selected' : ''}`, style: `--area: ${paperOf(dev.color, true)}; --area-ink: ${inkOn(paperOf(dev.color, true))}`, 'data-device': dev.id, transform: `translate(${dev.x} ${dev.y})` }, layerNotes);
     const box = { x: -w / 2, y: -h / 2, width: w, height: h, rx: 16 };
     svg('rect', { ...box, class: 'zone' }, g);
     svg('rect', { ...box, class: 'grip' }, g);
@@ -1086,10 +1142,8 @@
   function buildDeviceMenu() {
     const defs = canvas.querySelector('defs');
     for (const [key, model] of Object.entries(NL.MODELS)) {
-      const symbol = svg('symbol', { id: 'ico-' + key, overflow: 'visible' }, defs);
-      svg('circle', { r: 40, fill: `url(#glow-${model.tone})` }, symbol);
-      svg('circle', { r: 25, fill: `url(#orb-${model.tone})` }, symbol);
-      svg('circle', { r: 25, fill: 'none', stroke: '#fff', 'stroke-opacity': '.55', 'stroke-width': '1.2' }, symbol);
+      const symbol = svg('symbol', { id: 'ico-' + key, class: `flat tone-${model.tone}`, overflow: 'visible' }, defs);
+      svg('circle', { r: 25, class: 'disc' }, symbol);
       svg('path', { d: model.icon, fill: 'none', stroke: '#fff', 'stroke-width': '2.4', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, symbol);
     }
     for (const [group, title, types] of NL.MODEL_GROUPS) {
@@ -1105,8 +1159,11 @@
     const item = el('button', { type: 'button', className: 'device-item', draggable: true, title: model ? `${label}: ${model.about}` : label });
     item.dataset.type = key;
     item.dataset.words = `${label} ${model ? `${model.words} ${model.prefix} ${model.about}` : NL.TYPE_WORDS[key]}`.toLowerCase();
-    const icon = svg('svg', { viewBox: '-34 -28 68 56', 'aria-hidden': 'true' }, item);
-    svg('use', { href: '#ico-' + key }, icon);
+    // ในเมนูใช้เฉพาะเส้นของไอคอน ไม่เอาวงกลมและแสงรอบไอคอนที่ใช้บนผัง
+    const icon = svg('svg', { viewBox: '-20 -18 40 36', 'aria-hidden': 'true', class: `tone-${model ? model.tone : key}` }, item);
+    for (const part of $('ico-' + key).children) {
+      if (part.tagName !== 'circle' || Number(part.getAttribute('r')) < 25) icon.append(part.cloneNode(true));
+    }
     item.append(el('span', { textContent: label }));
     item.addEventListener('click', () => {
       const dev = addDeviceAtCenter(key);
@@ -1462,6 +1519,7 @@
   const demoDialog = $('demo-dialog');
   const lessonsDialog = $('lessons-dialog');
   const roomsDialog = $('rooms-dialog');
+  const classDialog = $('class-dialog');
   const keysDialog = $('keys-dialog');
   const linkDialog = $('link-dialog');
   const faultsDialog = $('faults-dialog');
@@ -1564,7 +1622,7 @@
     }
     const body = $('dd-body');
     body.replaceChildren();
-    deviceDialog.classList.toggle('wide', dev.type === 'server');
+    deviceDialog.classList.toggle('wide', dev.type === 'server' || (dev.type === 'note' && !dev.area));
     deviceDialog.classList.toggle('widest', dev.type === 'switch' || dev.type === 'router');
     const views = {
       config: dev.type === 'note' ? renderNoteConfig : dev.type === 'router' ? renderRouterConfig : dev.type === 'switch' ? renderSwitchConfig : renderConfig,
@@ -1633,20 +1691,171 @@
 
   const AREA_NAME = 60;
 
-  function renderNoteConfig(dev, body) {
-    const form = el('form', { className: 'note-form' });
-    const input = dev.area
-      ? el('input', { id: 'f-note', value: dev.text, maxLength: AREA_NAME, autofocus: true, autocomplete: 'off', placeholder: 'เช่น แผนกบัญชี VLAN 10' })
-      : el('textarea', { id: 'f-note', value: dev.text, maxLength: NL.NOTE_LIMIT, rows: 5, autofocus: true });
-    const names = { yellow: 'เหลือง', pink: 'ชมพู', green: 'เขียว', blue: 'ฟ้า' };
-    const colors = choice('note-color', NL.NOTE_COLORS.map((key) => [key, names[key]]), dev.color);
-    form.append(
-      el('label', { htmlFor: 'f-note', textContent: dev.area ? `ชื่อกรอบ (ไม่เกิน ${AREA_NAME} ตัวอักษร)` : `ข้อความ (ไม่เกิน ${NL.NOTE_LIMIT} ตัวอักษร)` }), input,
-      colors, el('button', { type: 'submit', className: 'primary', textContent: 'บันทึก' })
-    );
+  /** แถวจุดสีให้เลือก พร้อมช่องเลือกสีเอง  options: [[ค่า, ชื่อ, สี, คลาสเสริม]] */
+  function swatches(name, legend, options, value, onPick) {
+    const own = !options.some(([key]) => key === value);
+    const dot = (key, label, color, extra) => {
+      const input = el('input', { type: 'radio', name, value: key, checked: key === value });
+      input.setAttribute('aria-label', label);
+      const item = el('label', { className: `swatch ${extra || ''}`, title: label }, [input]);
+      if (color) item.style.setProperty('--swatch', color);
+      return item;
+    };
+    const start = own ? value : '#7c5cff';
+    const radio = el('input', { type: 'radio', name, value: start, checked: own });
+    radio.setAttribute('aria-label', 'สีที่เลือกเอง');
+    const picker = el('input', { type: 'color', value: start });
+    picker.setAttribute('aria-label', `${legend} เลือกเอง`);
+    picker.addEventListener('input', () => {
+      radio.value = picker.value;
+      radio.checked = true;
+      onPick();
+    });
+    const group = el('fieldset', { className: 'group' }, [
+      el('legend', { textContent: legend }),
+      el('div', { className: 'swatches' }, [
+        ...options.map((x) => dot(...x)),
+        el('label', { className: 'swatch own', title: 'เลือกสีเอง' }, [radio, picker, el('span', { textContent: 'เลือกเอง' })]),
+      ]),
+    ]);
+    group.addEventListener('change', onPick);
+    return {
+      group,
+      get: () => group.querySelector('input[type="radio"]:checked').value,
+      set: (key) => {
+        if (!options.some(([value]) => value === key)) {
+          radio.value = key;
+          picker.value = key;
+        }
+        [...group.querySelectorAll('input[type="radio"]')].find((input) => input.value === key).checked = true;
+      },
+    };
+  }
+
+  const NOTE_SIZES = [[12, 'เล็ก 12'], [14, 'ปกติ 14'], [18, 'ใหญ่ขึ้น 18'], [24, 'ใหญ่ 24'], [32, 'หัวข้อ 32'], [44, 'ใหญ่มาก 44'], [60, 'ป้าย 60']];
+  const NOTE_WIDTHS = [[140, 'แคบ'], [180, 'ปกติ'], [260, 'กว้าง'], [380, 'กว้างมาก'], [560, 'เต็มแถว']];
+  const NOTE_INKS = [['#2a1b4a', 'ม่วงเข้ม'], ['#000000', 'ดำ'], ['#ffffff', 'ขาว'], ['#c21f3a', 'แดง'], ['#b4500a', 'ส้มเข้ม'], ['#17723a', 'เขียว'], ['#1652b8', 'น้ำเงิน'], ['#8a2bb8', 'ม่วง'], ['#ffd58a', 'ทอง']];
+  const NOTE_PRESETS = [
+    ['หัวข้อ', 'clear', { font: 'fahkwang', size: 32, width: 380, align: 'center', bold: true }],
+    ['คำเตือน', 'red', { size: 18, bold: true, ink: '#8a1027' }],
+    ['ลายมือ', 'yellow', { font: 'mali', size: 18, bold: true }],
+    ['คำสั่ง', 'dark', { font: 'mono', width: 260, ink: '#b8f5c4' }],
+    ['ปกติ', 'yellow', {}],
+  ];
+
+  /** ฟอร์มกรอบพื้นที่: ชื่อและสี */
+  function renderAreaConfig(dev, body) {
+    const input = el('input', { type: 'text', id: 'f-note', value: dev.text, maxLength: AREA_NAME, autofocus: true, autocomplete: 'off', placeholder: 'เช่น แผนกบัญชี VLAN 10' });
+    const colors = swatches('note-color', 'สีกรอบ', Object.entries(NOTE_PAPERS).filter(([key]) => key !== 'clear').map(([key, [label, , color]]) => [key, label, color]), dev.color, () => {});
+    const form = el('form', { className: 'note-form' }, [
+      el('label', { htmlFor: 'f-note', textContent: `ชื่อกรอบ (ไม่เกิน ${AREA_NAME} ตัวอักษร)` }), input, colors.group,
+      el('button', { type: 'submit', className: 'primary', textContent: 'บันทึก' }),
+      el('p', { className: 'muted', textContent: 'ลากขอบหรือชื่อเพื่อย้ายกรอบพร้อมของข้างใน ลากมุมเพื่อปรับขนาด' }),
+    ]);
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      net.updateDevice(dev.id, { text: input.value.trim(), color: colors.querySelector('input:checked').value });
+      net.updateDevice(dev.id, { text: input.value.trim(), color: colors.get() });
+      deviceDialog.close();
+    });
+    body.append(form);
+  }
+
+  function renderNoteConfig(dev, body) {
+    if (dev.area) {
+      renderAreaConfig(dev, body);
+      return;
+    }
+    const look = lookOf(dev);
+    const input = el('textarea', { id: 'f-note', value: dev.text, maxLength: NL.NOTE_LIMIT, rows: 4, autofocus: true });
+    const paperNode = el('div', { className: 'note-text' });
+    const preview = el('div', { className: 'note-preview' }, [paperNode]);
+    preview.setAttribute('role', 'img');
+    preview.setAttribute('aria-label', 'ตัวอย่างโน้ต');
+    const warning = el('p', { id: 'note-contrast' });
+    warning.setAttribute('role', 'status');
+
+    const papers = swatches('note-color', 'สีกระดาษ', Object.entries(NOTE_PAPERS).map(([key, [label, color]]) => [key, label, key === 'clear' ? '' : color, key === 'clear' ? 'none' : '']), dev.color, () => show());
+    const inks = swatches('note-ink', 'สีตัวอักษร', [['', 'อัตโนมัติ ตามสีกระดาษ', '', 'auto'], ...NOTE_INKS.map(([key, label]) => [key, label, key])], look.ink, () => show());
+
+    const selects = {};
+    const pick = (key, label, options) => {
+      // ค่าที่มาจากไฟล์อาจไม่อยู่ในรายการ จึงเพิ่มให้เลือกคงเดิมได้
+      const all = options.some(([value]) => value === look[key]) ? options : [...options, [look[key], String(look[key])]];
+      const select = dropdown(all, look[key], label);
+      select.id = `f-note-${key}`;
+      select.addEventListener('change', () => {
+        look[key] = key === 'font' ? select.value : Number(select.value);
+        show();
+      });
+      selects[key] = select;
+      return el('label', {}, [label, select]);
+    };
+    const fonts = pick('font', 'ฟอนต์', Object.entries(NOTE_FONTS).map(([key, [name, use]]) => [key, `${name} (${use})`]));
+    for (const option of selects.font.options) option.style.fontFamily = NOTE_FONTS[option.value][2];
+
+    const buttons = [];
+    const press = (content, label, isOn, action) => {
+      const button = el('button', { type: 'button', title: label }, [content]);
+      button.setAttribute('aria-label', label);
+      button.addEventListener('click', () => {
+        action();
+        show();
+      });
+      buttons.push([button, isOn]);
+      return button;
+    };
+    const toggle = (key, tag, letter, label) => press(el(tag, { textContent: letter }), label, () => look[key], () => {
+      look[key] = !look[key];
+    });
+    const align = (key, path, label) => {
+      const icon = svg('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' });
+      svg('path', { d: path }, icon);
+      return press(icon, label, () => look.align === key, () => {
+        look.align = key;
+      });
+    };
+
+    const presets = NOTE_PRESETS.map(([label, color, values]) => smallButton(label, () => {
+      Object.assign(look, NL.NOTE_DEFAULT, values);
+      for (const [key, select] of Object.entries(selects)) select.value = String(look[key]);
+      papers.set(color);
+      inks.set(look.ink);
+      show();
+    }));
+
+    function show() {
+      look.ink = inks.get();
+      const paper = paperOf(papers.get());
+      paperNode.textContent = input.value.trim() || 'ตัวอย่างข้อความ 192.168.1.1';
+      styleNote(paperNode, look, paper);
+      paperNode.style.width = `${look.width}px`;
+      paperNode.style.background = paper;
+      for (const [button, isOn] of buttons) button.setAttribute('aria-pressed', String(isOn()));
+      // พื้นผังเป็นสีม่วงเข้ม ใช้เทียบเมื่อไม่มีกระดาษ
+      const [a, b] = [luminance(look.ink || inkOn(paper)), luminance(paper === 'transparent' ? '#3b3169' : paper)];
+      warning.textContent = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) < 3 ? 'สีตัวอักษรใกล้กับสีพื้น อาจอ่านยาก' : '';
+    }
+
+    const form = el('form', { className: 'note-form full' }, [
+      el('div', { className: 'note-write' }, [
+        el('label', { htmlFor: 'f-note', textContent: `ข้อความ (ไม่เกิน ${NL.NOTE_LIMIT} ตัวอักษร)` }), input, preview,
+      ]),
+      el('div', { className: 'note-options' }, [
+        el('fieldset', { className: 'group' }, [el('legend', { textContent: 'แบบสำเร็จรูป' }), el('div', { className: 'line', id: 'note-presets' }, presets)]),
+        el('div', { className: 'selects' }, [fonts, pick('size', 'ขนาดตัวอักษร', NOTE_SIZES), pick('width', 'ความกว้างโน้ต', NOTE_WIDTHS)]),
+        el('div', { className: 'line' }, [
+          toggle('bold', 'b', 'B', 'ตัวหนา'), toggle('italic', 'i', 'I', 'ตัวเอียง'), toggle('underline', 'u', 'U', 'ขีดเส้นใต้'),
+          align('left', 'M4 6h16M4 12h10M4 18h13', 'ชิดซ้าย'), align('center', 'M4 6h16M7 12h10M5.500 18h13', 'กึ่งกลาง'), align('right', 'M4 6h16M10 12h10M7 18h13', 'ชิดขวา'),
+        ]),
+        papers.group, inks.group,
+      ]),
+      el('div', { className: 'note-save' }, [el('button', { type: 'submit', className: 'primary', textContent: 'บันทึก' }), warning]),
+    ]);
+    input.addEventListener('input', show);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      look.ink = inks.get();
+      net.updateDevice(dev.id, { text: input.value.trim(), color: papers.get(), look: NL.noteLook(look) });
       deviceDialog.close();
     });
     input.addEventListener('keydown', (e) => {
@@ -1655,7 +1864,7 @@
         form.requestSubmit();
       }
     });
-    if (dev.area) form.append(el('p', { className: 'muted', textContent: 'ลากขอบหรือชื่อเพื่อย้ายกรอบพร้อมของข้างใน ลากมุมเพื่อปรับขนาด' }));
+    show();
     body.append(form);
   }
 
@@ -5379,6 +5588,8 @@
   /* ------------------------------------------------------------------ */
   /* เซิร์ฟเวอร์ (ใช้ Relative Path จึงทำงานได้ทุก IP ทุก port)             */
   /* ------------------------------------------------------------------ */
+  let classAsked = false; // ถามเองครั้งเดียวต่อการเปิดหน้า หลังจากนั้นถามเมื่อใช้ของที่อยู่บนเซิร์ฟเวอร์
+
   async function api(path, options) {
     const res = await fetch('/api/' + path, options);
     let data = null;
@@ -5387,22 +5598,73 @@
     } catch (err) {
       data = null;
     }
-    if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || 'เซิร์ฟเวอร์ตอบกลับผิดพลาด');
+    if (!res.ok || !data || !data.ok) {
+      const needClass = Boolean(data && data.needClass);
+      if (needClass) askClass();
+      throw Object.assign(new Error((data && data.error) || 'เซิร์ฟเวอร์ตอบกลับผิดพลาด'), { needClass });
+    }
     return data;
   }
 
+  /* รหัสชั้นเรียน: ถ้าไม่ใส่ยังต่อผังและเรียนในเบราว์เซอร์นี้ได้ แต่ใช้ข้อมูลบนเซิร์ฟเวอร์ไม่ได้ */
+  function askClass() {
+    if (classDialog.open) return;
+    classAsked = true;
+    $('class-error').textContent = '';
+    classDialog.showModal();
+  }
+
+  function renderClassGate(info) {
+    const ready = !info || info.ready;
+    $('class-form').hidden = !ready;
+    $('class-text').textContent = ready
+      ? 'ขอรหัสจากผู้สอน ใส่ครั้งเดียวแล้วเบราว์เซอร์นี้จะจำไว้ 30 วัน'
+      : 'ผู้สอนยังไม่ได้ตั้งรหัสชั้นเรียน ลองใหม่หลังผู้สอนตั้งรหัสแล้ว';
+  }
+
+  $('class-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const submit = $('class-submit');
+    submit.disabled = true;
+    $('class-error').textContent = '';
+    try {
+      await api('class', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: $('class-code').value }) });
+      $('class-code').value = '';
+      classDialog.close();
+      await checkServer();
+      refreshCustomLessons();
+      if (room && !room.connected) connectRoom(room);
+      if (labsDialog.open) refreshLabs();
+      if (roomsDialog.open) refreshRooms();
+    } catch (err) {
+      $('class-error').textContent = err instanceof TypeError ? 'ติดต่อเซิร์ฟเวอร์ไม่ได้' : err.message;
+      $('class-code').select();
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  $('server-status').addEventListener('click', () => {
+    if (state.needClass) askClass();
+  });
+
   async function checkServer() {
+    state.needClass = false;
     try {
       await api('health');
-      state.online = true;
-      syncPending();
+      const info = await api('class');
+      state.online = info.allowed;
+      state.needClass = !info.allowed;
+      renderClassGate(info);
+      if (info.allowed) syncPending();
+      else if (!classAsked) askClass();
     } catch (err) {
       state.online = false;
     }
     const box = $('server-status');
     box.className = 'server-status ' + (state.online ? 'online' : 'offline');
-    box.querySelector('span').textContent = state.online ? 'เชื่อมต่อเซิร์ฟเวอร์แล้ว' : 'ออฟไลน์';
-    box.title = state.online ? 'บันทึกแล็บขึ้นเซิร์ฟเวอร์ได้' : 'ยังบันทึกอัตโนมัติในเบราว์เซอร์นี้ตามปกติ';
+    box.querySelector('span').textContent = state.online ? 'เชื่อมต่อเซิร์ฟเวอร์แล้ว' : state.needClass ? 'ใส่รหัสชั้นเรียน' : 'ออฟไลน์';
+    box.title = state.online ? 'บันทึกแล็บขึ้นเซิร์ฟเวอร์ได้' : state.needClass ? 'กดเพื่อใส่รหัสชั้นเรียน' : 'ยังบันทึกอัตโนมัติในเบราว์เซอร์นี้ตามปกติ';
+    box.style.cursor = state.needClass ? 'pointer' : '';
   }
 
   /* ------------------------------------------------------------------ */
@@ -5442,6 +5704,7 @@
     } catch (err) {
       target.sending = false;
       if (target !== room) return;
+      if (err.needClass) return; // ใส่รหัสแล้วจะต่อห้องใหม่และส่งส่วนที่ค้างเอง
       if (err instanceof TypeError) setTimeout(() => pushRoom(target), 2000);
       else {
         toast('ส่งการเปลี่ยนแปลงเข้าห้องไม่ได้: ' + err.message, 'error');
@@ -5590,6 +5853,7 @@
           return;
         }
       } catch (err) {
+        if (err.needClass) return; // ใส่รหัสชั้นเรียนแล้วจะต่อให้เอง
         // เซิร์ฟเวอร์ยังไม่กลับมา
       }
       setTimeout(() => {
@@ -5900,10 +6164,13 @@
   }
 
   // ฟอนต์มาช้ากว่าการวาดครั้งแรก ความสูงของโน้ตจึงต้องวัดใหม่
-  document.fonts.ready.then(() => {
+  // ฟอนต์ของโน้ตโหลดเมื่อถูกใช้ครั้งแรก จึงต้องฟังทุกครั้งที่โหลดเสร็จ ไม่ใช่แค่ตอนเปิดหน้า
+  const measureNotes = () => {
     noteHeights.clear();
     render();
-  });
+  };
+  document.fonts.ready.then(measureNotes);
+  document.fonts.addEventListener('loadingdone', measureNotes);
 
   // เปิดให้ชุดทดสอบและ Console เข้าถึงได้
   NL.app = { net, sim, state, loadLab, demoLab, setMode, openDevice: openDeviceDialog };

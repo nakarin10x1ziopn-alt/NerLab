@@ -52,10 +52,32 @@
     ap: { label: 'Access Point', prefix: 'AP', ports: 9, portName: (i) => (i ? 'wifi' + i : 'eth0'), wireless: (i) => i > 0 },
     note: { label: 'โน้ต', prefix: 'โน้ต', ports: 0, portName: () => '' }, // ข้อความบนผัง ไม่เกี่ยวกับการจำลอง
   };
-  const NOTE_COLORS = ['yellow', 'pink', 'green', 'blue'];
+  const NOTE_COLORS = ['yellow', 'pink', 'green', 'blue', 'orange', 'purple', 'teal', 'red', 'white', 'dark', 'clear'];
+  const NOTE_FONTS = ['sarabun', 'fahkwang', 'mali', 'chakra', 'k2d', 'koho', 'kodchasal', 'niramit', 'mono'];
+  const NOTE_ALIGNS = ['left', 'center', 'right'];
+  const NOTE_DEFAULT = { font: 'sarabun', size: 14, width: 180, align: 'left', ink: '', bold: false, italic: false, underline: false };
+  const isHex = (value) => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
   const NOTE_LIMIT = 500;
   const AREA_MIN = 60;          // ด้านที่สั้นที่สุดของกรอบพื้นที่
   const AREA_MAX = 6000;
+
+  /** รูปแบบตัวอักษรของโน้ต เก็บเฉพาะค่าที่ต่างจากปกติ  คืน null ถ้าเป็นแบบปกติทั้งหมด */
+  function noteLook(src) {
+    if (!src || typeof src !== 'object') return null;
+    const within = (value, min, max, normal) => (Number.isFinite(value) ? Math.round(Math.min(max, Math.max(min, value))) : normal);
+    const look = {
+      font: NOTE_FONTS.includes(src.font) ? src.font : NOTE_DEFAULT.font,
+      size: within(src.size, 10, 72, NOTE_DEFAULT.size),
+      width: within(src.width, 100, 800, NOTE_DEFAULT.width),
+      align: NOTE_ALIGNS.includes(src.align) ? src.align : NOTE_DEFAULT.align,
+      ink: isHex(src.ink) ? src.ink.toLowerCase() : '',
+      bold: src.bold === true,
+      italic: src.italic === true,
+      underline: src.underline === true,
+    };
+    const changed = Object.entries(look).filter(([key, value]) => value !== NOTE_DEFAULT[key]);
+    return changed.length ? Object.fromEntries(changed) : null;
+  }
 
   /** ขนาดกรอบพื้นที่ (โน้ตที่มี area คือกรอบ)  คืน null ถ้าเป็นโน้ตธรรมดา */
   function areaSize(src) {
@@ -378,7 +400,8 @@
     NL.V6.applySettings(dev, src);
     if (dev.type === 'note') {
       dev.text = text(src.text).slice(0, NOTE_LIMIT);
-      dev.color = NOTE_COLORS.includes(src.color) ? src.color : NOTE_COLORS[0];
+      dev.color = isHex(src.color) ? src.color.toLowerCase() : NOTE_COLORS.includes(src.color) ? src.color : NOTE_COLORS[0];
+      dev.look = noteLook(src.look);
       dev.area = areaSize(src.area);
     }
     if (isHost(dev)) {
@@ -512,7 +535,7 @@
     const copy = (value) => JSON.parse(JSON.stringify(value));
     const out = NL.V6.exportSettings(dev);
     if (isHost(dev)) Object.assign(out, { dns: dev.dns, dhcp: dev.dhcp, dhcpServer: dev.dhcpServer });
-    if (dev.type === 'note') Object.assign(out, { text: dev.text, color: dev.color, ...(dev.area ? { area: { ...dev.area } } : {}) });
+    if (dev.type === 'note') Object.assign(out, { text: dev.text, color: dev.color, look: dev.look ? { ...dev.look } : null, ...(dev.area ? { area: { ...dev.area } } : {}) });
     if (dev.type === 'laptop') out.wifi = copy(dev.wifi);
     if (dev.type === 'ap') Object.assign(out, { ssid: dev.ssid, password: dev.password });
     if (dev.type === 'server') out.services = copy(dev.services);
@@ -3285,6 +3308,8 @@
   NL.NOTE_COLORS = NOTE_COLORS;
   NL.NOTE_LIMIT = NOTE_LIMIT;
   NL.areaSize = areaSize;
+  NL.noteLook = noteLook;
+  NL.NOTE_DEFAULT = NOTE_DEFAULT;
   NL.vlanIn = vlanIn;
   NL.vlanOut = vlanOut;
   NL.parseIp = parseIp;

@@ -21,6 +21,7 @@
       <button type="button" data-tab="due">กำหนดส่ง</button>
       <button type="button" data-tab="lessons">โจทย์</button>
       <button type="button" data-tab="rooms">ห้อง</button>
+      <button type="button" data-tab="classcode">รหัสชั้นเรียน</button>
       <button type="button" data-tab="backup">สำรองข้อมูล</button>
     </nav>
     <nav class="file-actions" id="teacher-actions" hidden>
@@ -36,6 +37,8 @@
       <h2 id="gate-title"></h2>
       <p class="muted" id="gate-text"></p>
       <form id="gate-form">
+        <label for="gate-code" id="gate-code-label" hidden>รหัสตั้งค่า (ค่า NETLAB_SETUP_CODE ที่ตั้งไว้ในโฮสต์)</label>
+        <input type="password" id="gate-code" maxlength="200" autocomplete="off" hidden>
         <label for="gate-password">รหัสผู้สอน</label>
         <input type="password" id="gate-password" maxlength="200" autocomplete="current-password" required>
         <button type="submit" class="primary" id="gate-submit"></button>
@@ -144,6 +147,21 @@
           <tbody id="r-rows"></tbody>
         </table>
         <p class="muted" id="r-empty" hidden>ยังไม่มีห้อง ห้องจะขึ้นเมื่อมีคนกด “ทำร่วมกัน” ในหน้า NetLab</p>
+      </div>
+    </section>
+
+    <section class="board backup" id="classcode" hidden>
+      <div>
+        <h2>รหัสชั้นเรียน</h2>
+        <p id="c-state"></p>
+        <p class="muted" id="c-note"></p>
+        <form class="assign-row" id="c-form">
+          <label>รหัส <input id="c-code" maxlength="40" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+          <button type="button" id="c-random">สุ่มรหัส</button>
+          <button type="submit" class="primary" id="c-save">บันทึกรหัส</button>
+          <button type="button" class="danger" id="c-off">ปิดการใช้รหัส</button>
+        </form>
+        <p id="c-result" role="status"></p>
       </div>
     </section>
 

@@ -10,6 +10,12 @@ NetLab Server
 - เสิร์ฟไฟล์หน้าเว็บจากโฟลเดอร์ public/
 - API บันทึก/โหลดแล็บเก็บไว้ที่ data/labs/*.json และความคืบหน้าผู้เรียนที่ data/learners/*.json
 
+ตัวแปรสำหรับนำขึ้นโฮสต์ (ใช้ในวง LAN ไม่ต้องตั้ง)
+  NETLAB_SETUP_CODE  รหัสตั้งค่า อย่างน้อย 8 ตัว ใช้ตั้งรหัสผู้สอนครั้งแรกแทนการเปิดผ่าน localhost
+                     เมื่อตั้งแล้วถือเป็นโหมดออนไลน์: ผู้เรียนใช้ API ไม่ได้จนกว่าผู้สอนจะตั้งรหัสชั้นเรียน
+  NETLAB_IP_HEADER   ชื่อ header ที่โฮสต์ใส่ IP จริงของผู้ใช้ เช่น X-Real-IP
+                     ห้ามตั้งถ้าไม่ได้อยู่หลัง proxy ของโฮสต์ เพราะผู้ใช้จะปลอม IP ได้
+
 API
   GET    /api/health           ตรวจสถานะเซิร์ฟเวอร์
   GET    /api/labs             รายชื่อแล็บที่บันทึกไว้
@@ -20,8 +26,11 @@ API
   POST   /api/trash/<id>/restore  กู้คืน (ถ้าชื่อซ้ำจะตั้งชื่อใหม่ให้)
   GET    /api/learners/<name>  อ่านความคืบหน้าบทเรียนของผู้เรียน (ชื่อใหม่ได้ exists: false)
   POST   /api/learners/<name>  รวมบทที่ผ่านเข้ากับของเดิม แล้วคืนผลรวม (PUT ก็ได้)
+  GET    /api/class            ต้องใช้รหัสชั้นเรียนไหม และเครื่องนี้ใส่แล้วหรือยัง
+  POST   /api/class            ใส่รหัสชั้นเรียน (ได้ cookie) ถ้าผู้สอนตั้งไว้ API อื่นทั้งหมดต้องใส่ก่อน
+  GET    /api/teacher/class              ดูรหัสชั้นเรียน    POST = ตั้ง เปลี่ยน หรือปิด
   GET    /api/teacher                    ตั้งรหัสผู้สอนแล้วหรือยัง
-  POST   /api/teacher/setup|login|password  ตั้งรหัสครั้งแรก (เฉพาะเครื่องเซิร์ฟเวอร์) / เข้าใช้ / เปลี่ยนรหัส
+  POST   /api/teacher/setup|login|password  ตั้งรหัสครั้งแรก (เฉพาะเครื่องเซิร์ฟเวอร์ หรือมี NETLAB_SETUP_CODE) / เข้าใช้ / เปลี่ยนรหัส
   GET    /api/teacher/learners           ความคืบหน้าของทุกคน (ต้องเข้าใช้ก่อน)
   POST   /api/teacher/learners/<name>    รีเซ็ตความคืบหน้า    DELETE = ลบชื่อ
   GET    /api/lessons                    โจทย์ที่ผู้สอนสร้าง
@@ -71,7 +80,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "NetLab"
-APP_VERSION = "4.3.0"
+APP_VERSION = "4.4.1"
 
 BASE_DIR = Path(__file__).resolve().parent
 PUBLIC_DIR = BASE_DIR / "public"
@@ -84,7 +93,17 @@ TRASH_DIR = DATA_DIR / "trash"
 BACKUPS_DIR = DATA_DIR / "backups"  # สำเนาที่ทำเองก่อนกู้คืนทุกครั้ง
 ASSIGN_FILE = DATA_DIR / "assignments.json"
 TEACHER_FILE = DATA_DIR / "teacher.json"  # ลืมรหัสผู้สอน: ลบไฟล์นี้แล้วตั้งใหม่
+CLASS_FILE = DATA_DIR / "class.json"  # รหัสชั้นเรียน เก็บเป็นข้อความเพื่อให้ผู้สอนเปิดดูได้
 PORT_FILE = DATA_DIR / "last_port.txt"
+
+SETUP_CODE = os.environ.get("NETLAB_SETUP_CODE", "").strip()
+MIN_SETUP_CODE = 8
+IP_HEADER = os.environ.get("NETLAB_IP_HEADER", "").strip()
+CLASS_CODE_RE = re.compile(r"^[0-9A-Za-z\u0E00-\u0E7F_\-]{6,40}$")
+CLASS_COOKIE = "netlab_class"
+CLASS_COOKIE_DAYS = 30
+DEVICE_COOKIE = "netlab_teacher_device"
+DEVICE_COOKIE_DAYS = 180
 
 MAX_BODY_BYTES = 5 * 1024 * 1024  # 5 MB ต่อแล็บ
 LAB_NAME_RE = re.compile(r"^[0-9A-Za-z\u0E00-\u0E7F _\-]{1,60}$")
@@ -597,11 +616,58 @@ def save_lesson(lesson_id, lesson):
 # --------------------------------------------------------------------------------------
 # ผู้สอน: รหัสผ่านเก็บเป็นค่าแฮช และสิทธิ์เข้าใช้อยู่ในหน่วยความจำ (ปิดเซิร์ฟเวอร์แล้วต้องเข้าใหม่)
 # --------------------------------------------------------------------------------------
+def same_text(a, b):
+    return hmac.compare_digest(a.encode("utf-8", "replace"), b.encode("utf-8", "replace"))
+
+
+class Limiter:
+    """จำกัดการเดารหัส: ผิดครบ limit ครั้งใน window วินาที ต้องรอ block วินาที
+
+    นับไว้ก่อนตรวจรหัส แล้วค่อยถอนเมื่อรหัสถูก การยิงพร้อมกันหลายคำขอจึงเลี่ยงไม่ได้
+    """
+
+    def __init__(self, limit, window, block):
+        self.limit, self.window, self.block = limit, window, block
+        self.lock = threading.Lock()
+        self.entries = {}  # ใคร -> [เวลาที่ลอง, เวลาที่ลองใหม่ได้]
+
+    def attempt(self, key):
+        """คืนวินาทีที่ต้องรอ (0 = ลองได้ และนับครั้งนี้แล้ว)"""
+        now = time.monotonic()
+        with self.lock:
+            if len(self.entries) > 5000:
+                self.entries = {k: e for k, e in self.entries.items() if e[1] > now or e[0][-1:] > [now - self.window]}
+            entry = self.entries.setdefault(key, [[], 0])
+            if entry[1] > now:
+                return int(entry[1] - now + 0.999)
+            entry[0] = [at for at in entry[0] if at > now - self.window] + [now]
+            if len(entry[0]) >= self.limit:
+                entry[1] = now + self.block
+            return 0
+
+    def undo(self, key):
+        """รหัสถูก: ถอนครั้งล่าสุดออก แต่ยังจำครั้งที่ผิดไว้"""
+        with self.lock:
+            entry = self.entries.get(key)
+            if entry and entry[0]:
+                entry[0].pop()
+                if len(entry[0]) < self.limit:
+                    entry[1] = 0
+
+    def clear(self, key):
+        with self.lock:
+            self.entries.pop(key, None)
+
+
+login_limit = Limiter(5, 15 * 60, 30)
+setup_limit = Limiter(5, 15 * 60, 30)
+class_limit = Limiter(30, 60, 30)  # ทั้งห้องมักออกเน็ตด้วย IP เดียวกัน จึงยอมให้พิมพ์ผิดได้มากกว่า
+
+
 class Teacher:
     def __init__(self):
         self.lock = threading.Lock()
         self.sessions = {}  # token -> เวลาหมดอายุ
-        self.failures = {}  # ip -> [จำนวนครั้ง, เวลาที่ลองใหม่ได้]
 
     @staticmethod
     def digest(password, salt):
@@ -631,19 +697,25 @@ class Teacher:
                 return False
         return hmac.compare_digest(self.digest(password, salt), wanted)
 
-    def wait_seconds(self, ip):
+    def device_mark(self, device):
+        """ลายเซ็นของเบราว์เซอร์ที่ผู้สอนเคยเข้าใช้สำเร็จ เปลี่ยนรหัสผู้สอนแล้วของเดิมใช้ไม่ได้"""
         with self.lock:
-            return max(0, int(self.failures.get(ip, [0, 0])[1] - time.monotonic() + 0.999))
+            try:
+                with open(TEACHER_FILE, "r", encoding="utf-8") as fh:
+                    key = bytes.fromhex(json.load(fh)["hash"])
+            except (OSError, ValueError, KeyError, TypeError):
+                return ""
+        return hmac.new(key, b"device:" + device.encode("utf-8", "replace"), hashlib.sha256).hexdigest()
 
-    def note_result(self, ip, ok):
-        with self.lock:
-            if ok:
-                self.failures.pop(ip, None)
-                return
-            entry = self.failures.setdefault(ip, [0, 0])
-            entry[0] += 1
-            if entry[0] >= 5:
-                entry[1] = time.monotonic() + 30
+    def new_device(self):
+        device = secrets.token_hex(16)
+        return f"{device}.{self.device_mark(device)}"
+
+    def known_device(self, cookie):
+        """คืนรหัสเครื่องถ้า cookie เป็นของจริง ไม่งั้นคืนค่าว่าง"""
+        device, _, mark = cookie.partition(".")
+        wanted = self.device_mark(device) if device and mark else ""
+        return device if wanted and same_text(mark, wanted) else ""
 
     def open_session(self):
         token = secrets.token_urlsafe(32)
@@ -659,6 +731,59 @@ class Teacher:
 
 
 teacher = Teacher()
+
+
+class Classroom:
+    """รหัสชั้นเรียน: ผู้เรียนทุกคนใช้รหัสเดียวกัน ใส่ครั้งเดียวแล้วได้ cookie
+
+    ค่าใน cookie คำนวณจากไฟล์ จึงยังใช้ได้หลังเซิร์ฟเวอร์เปิดใหม่ และเปลี่ยนรหัสแล้วของเดิมใช้ไม่ได้ทันที
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.broken = False
+        self.code, self.token = "", ""
+        try:
+            with open(CLASS_FILE, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if data["code"]:
+                self.code, self.token = data["code"], self.sign(data["code"], data["key"])
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            self.broken = True  # อ่านไม่ได้ต้องปิดไว้ก่อน ห้ามเปิดให้ทุกคน
+
+    @staticmethod
+    def sign(code, key):
+        return hmac.new(bytes.fromhex(key), b"class:" + code.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    @staticmethod
+    def clean(raw):
+        code = unicodedata.normalize("NFC", raw).strip() if isinstance(raw, str) else ""
+        return code if CLASS_CODE_RE.match(code) else ""
+
+    def required(self):
+        return bool(SETUP_CODE or self.code or self.broken)
+
+    def valid(self, token):
+        wanted = self.token
+        return bool(wanted) and same_text(token, wanted)
+
+    def matches(self, raw):
+        wanted = self.code
+        return bool(wanted) and same_text(self.clean(raw).casefold(), wanted.casefold())
+
+    def set_code(self, code):
+        """code ว่าง = ปิดการใช้รหัส"""
+        with self.lock:
+            if code == self.code and not self.broken:
+                return
+            key = secrets.token_hex(32)
+            write_json(CLASS_FILE, {"code": code, "key": key})
+            self.code, self.token, self.broken = code, self.sign(code, key) if code else "", False
+
+
+classroom = Classroom()
 
 
 # --------------------------------------------------------------------------------------
@@ -1210,7 +1335,21 @@ class NetLabHandler(SimpleHTTPRequestHandler):
         self.send_error(HTTPStatus.NOT_FOUND, "Not found")
         return None
 
-    def send_json(self, status, payload):
+    def cookie_value(self, name):
+        for item in (self.headers.get("Cookie") or "").split(";"):
+            key, _, value = item.strip().partition("=")
+            if key == name:
+                return value
+        return ""
+
+    def make_cookie(self, name, value, path, days):
+        secure = "; Secure" if (self.headers.get("X-Forwarded-Proto") or "").lower() == "https" else ""
+        return f"{name}={value}; Path={path}; Max-Age={days * 86400}; HttpOnly; SameSite=Strict{secure}"
+
+    def class_cookie(self):
+        return [self.make_cookie(CLASS_COOKIE, classroom.token, "/api", CLASS_COOKIE_DAYS)] if classroom.token else []
+
+    def send_json(self, status, payload, cookies=()):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         packed = len(body) >= GZIP_MIN_BYTES and self.accepts_gzip()
         if packed:
@@ -1218,6 +1357,8 @@ class NetLabHandler(SimpleHTTPRequestHandler):
         self.send_response(status)
         if packed:
             self.send_header("Content-Encoding", "gzip")
+        for cookie in cookies:
+            self.send_header("Set-Cookie", cookie)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -1310,12 +1451,80 @@ class NetLabHandler(SimpleHTTPRequestHandler):
         host = urlparse("//" + (self.headers.get("Host") or "")).hostname
         return address.is_loopback and host in ("localhost", "127.0.0.1", "::1")
 
-    def teacher_allowed(self):
+    def is_teacher(self):
         kind, _, token = (self.headers.get("Authorization") or "").partition(" ")
-        if kind == "Bearer" and teacher.valid(token):
+        return kind == "Bearer" and teacher.valid(token)
+
+    def teacher_allowed(self):
+        if self.is_teacher():
             return True
         self.fail(HTTPStatus.UNAUTHORIZED, "กรุณาเข้าใช้ด้วยรหัสผู้สอน")
         return False
+
+    def client_key(self):
+        """ใช้แยกผู้ใช้ตอนจำกัดการเดารหัส  IPv6 นับทั้งวง /64 เพราะเครื่องเดียวเปลี่ยนที่อยู่ในวงได้เรื่อย ๆ"""
+        for raw in (self.headers.get(IP_HEADER) if IP_HEADER else None, self.client_address[0]):
+            try:
+                address = ipaddress.ip_address((raw or "").strip().split("%")[0])
+            except ValueError:
+                continue
+            address = getattr(address, "ipv4_mapped", None) or address
+            return str(address) if address.version == 4 else str(ipaddress.ip_network((address, 64), strict=False))
+        return "unknown"
+
+    # ---------- รหัสชั้นเรียน ----------
+    def in_class(self):
+        return not classroom.required() or classroom.valid(self.cookie_value(CLASS_COOKIE)) or self.is_teacher()
+
+    def class_allowed(self, route):
+        """API ทุกตัวต้องผ่านตรงนี้ ยกเว้นตัวที่ใช้ก่อนเข้าชั้นเรียน และของผู้สอนซึ่งตรวจรหัสผู้สอนเอง"""
+        if route is None or route in ("health", "class", "teacher") or route.startswith("teacher/") or self.in_class():
+            return True
+        text = "กรุณาใส่รหัสชั้นเรียน" if classroom.code else "ผู้สอนยังไม่ได้ตั้งรหัสชั้นเรียน"
+        self.send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": text, "needClass": True})
+        return False
+
+    def class_info(self):
+        return self.send_json(HTTPStatus.OK, {
+            "ok": True, "required": classroom.required(), "ready": bool(classroom.code), "allowed": self.in_class(),
+        })
+
+    def class_enter(self):
+        body = self.json_object()
+        if body is None:
+            return None
+        if not classroom.required():
+            return self.send_json(HTTPStatus.OK, {"ok": True})
+        if not classroom.code:
+            return self.fail(HTTPStatus.CONFLICT, "ผู้สอนยังไม่ได้ตั้งรหัสชั้นเรียน")
+        who = self.client_key()
+        wait = class_limit.attempt(who)
+        if wait:
+            return self.fail(HTTPStatus.TOO_MANY_REQUESTS, f"มีการใส่รหัสผิดหลายครั้ง รออีก {wait} วินาที")
+        if not classroom.matches(body.get("code")):
+            return self.fail(HTTPStatus.FORBIDDEN, "รหัสชั้นเรียนไม่ถูกต้อง")
+        class_limit.undo(who)
+        return self.send_json(HTTPStatus.OK, {"ok": True}, self.class_cookie())
+
+    def teacher_class(self):
+        """ผู้สอนตั้ง เปลี่ยน หรือปิดรหัสชั้นเรียน"""
+        if not self.teacher_allowed():
+            return None
+        body = self.json_object()
+        if body is None:
+            return None
+        raw = body.get("code")
+        code = classroom.clean(raw)
+        if raw == "":
+            if SETUP_CODE:
+                return self.fail(HTTPStatus.BAD_REQUEST, "เซิร์ฟเวอร์นี้อยู่บนอินเทอร์เน็ต จึงปิดรหัสชั้นเรียนไม่ได้")
+        elif not code:
+            return self.fail(HTTPStatus.BAD_REQUEST, "รหัสชั้นเรียนใช้ ไทย อังกฤษ ตัวเลข _ - ยาว 6 ถึง 40 ตัว ห้ามเว้นวรรค")
+        try:
+            classroom.set_code(code)
+        except OSError as exc:
+            return self.fail(HTTPStatus.INTERNAL_SERVER_ERROR, f"บันทึกไม่สำเร็จ: {exc}")
+        return self.send_json(HTTPStatus.OK, {"ok": True, "code": classroom.code, "online": bool(SETUP_CODE)}, self.class_cookie())
 
     def from_other_site(self):
         """เว็บอื่นสั่งเบราว์เซอร์ของผู้ใช้ให้ส่งคำขอมา  เบราว์เซอร์จะแนบ Origin ของเว็บนั้นมาเอง ปลอมไม่ได้"""
@@ -1350,7 +1559,17 @@ class NetLabHandler(SimpleHTTPRequestHandler):
     def teacher_get(self, route):
         if route == "teacher":
             return self.send_json(
-                HTTPStatus.OK, {"ok": True, "configured": teacher.configured(), "canSetup": self.is_server_machine()}
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "configured": teacher.configured(),
+                    "canSetup": bool(SETUP_CODE) or self.is_server_machine(),
+                    "needsCode": bool(SETUP_CODE),
+                },
+            )
+        if route == "teacher/class":
+            return self.teacher_allowed() and self.send_json(
+                HTTPStatus.OK, {"ok": True, "code": classroom.code, "online": bool(SETUP_CODE)}
             )
         if route == "teacher/learners":
             return self.teacher_allowed() and self.send_json(HTTPStatus.OK, {"ok": True, "learners": list_learners()})
@@ -1470,7 +1689,14 @@ class NetLabHandler(SimpleHTTPRequestHandler):
             file.unlink()
         return self.send_json(HTTPStatus.OK, {"ok": True})
 
+    def teacher_welcome(self):
+        """เข้าใช้สำเร็จ: ให้ token จำเบราว์เซอร์นี้ไว้ และเข้าชั้นเรียนให้ด้วย (ใช้ตอนเปิดดูห้อง)"""
+        device = self.make_cookie(DEVICE_COOKIE, teacher.new_device(), "/api/teacher", DEVICE_COOKIE_DAYS)
+        self.send_json(HTTPStatus.OK, {"ok": True, "token": teacher.open_session()}, [device, *self.class_cookie()])
+
     def teacher_post(self, route):
+        if route == "teacher/class":
+            return self.teacher_class()
         if route == "teacher/lessons":
             return self.teacher_save_lesson()
         if route == "teacher/assignments":
@@ -1493,22 +1719,34 @@ class NetLabHandler(SimpleHTTPRequestHandler):
         if not isinstance(password, str) or len(password) > 200:
             return self.fail(HTTPStatus.BAD_REQUEST, "กรุณาใส่รหัสผ่าน")
         if action == "login":
-            ip = self.client_address[0]
-            wait = teacher.wait_seconds(ip)
+            # เบราว์เซอร์ที่ผู้สอนเคยเข้าใช้นับแยกจาก IP ผู้เรียนที่ใช้เน็ตเดียวกันจึงทำให้ผู้สอนถูกล็อกไม่ได้
+            device = teacher.known_device(self.cookie_value(DEVICE_COOKIE))
+            who = "device:" + device if device else self.client_key()
+            wait = login_limit.attempt(who)
             if wait:
                 return self.fail(HTTPStatus.TOO_MANY_REQUESTS, f"ใส่รหัสผิดหลายครั้ง รออีก {wait} วินาที")
-            ok = teacher.check(password)
-            teacher.note_result(ip, ok)
-            if not ok:
+            if not teacher.check(password):
                 return self.fail(HTTPStatus.FORBIDDEN, "รหัสผ่านไม่ถูกต้อง")
-            return self.send_json(HTTPStatus.OK, {"ok": True, "token": teacher.open_session()})
+            login_limit.clear(who)
+            return self.teacher_welcome()
         if len(password) < MIN_PASSWORD:
             return self.fail(HTTPStatus.BAD_REQUEST, f"รหัสผ่านต้องยาวอย่างน้อย {MIN_PASSWORD} ตัว")
-        if action == "setup" and not self.is_server_machine():
+        if action == "setup" and teacher.configured():
+            return self.fail(HTTPStatus.CONFLICT, "ตั้งรหัสไว้แล้ว")
+        if action == "setup" and SETUP_CODE:
+            who = self.client_key()
+            wait = setup_limit.attempt(who)
+            if wait:
+                return self.fail(HTTPStatus.TOO_MANY_REQUESTS, f"ใส่รหัสผิดหลายครั้ง รออีก {wait} วินาที")
+            setup_code = body.get("setupCode")
+            if not isinstance(setup_code, str) or not same_text(setup_code.strip(), SETUP_CODE):
+                return self.fail(HTTPStatus.FORBIDDEN, "รหัสตั้งค่าไม่ถูกต้อง")
+            setup_limit.clear(who)
+        elif action == "setup" and not self.is_server_machine():
             return self.fail(HTTPStatus.FORBIDDEN, "ตั้งรหัสครั้งแรกได้จากเครื่องที่รันเซิร์ฟเวอร์เท่านั้น (เปิดผ่าน http://localhost)")
         if not teacher.set_password(password, first=action == "setup"):
             return self.fail(HTTPStatus.CONFLICT, "ตั้งรหัสไว้แล้ว")
-        return self.send_json(HTTPStatus.OK, {"ok": True, "token": teacher.open_session()})
+        return self.teacher_welcome()
 
     def teacher_change_learner(self, route, deleted):
         if not self.teacher_allowed():
@@ -1601,10 +1839,12 @@ class NetLabHandler(SimpleHTTPRequestHandler):
                 try:
                     text = inbox.get(timeout=ROOM_PING_SECONDS)
                 except queue.Empty:
+                    text = ""
+                if text is None or not self.in_class():  # ผู้สอนเปลี่ยนรหัสชั้นเรียนระหว่างที่อยู่ในห้อง
+                    break
+                if not text:
                     self.wfile.write(b": ping\n\n")
                     continue
-                if text is None:
-                    break
                 self.wfile.write(f"data: {text}\n\n".encode("utf-8"))
         except OSError:
             pass  # ปิดหน้าเว็บหรือเน็ตหลุด
@@ -1617,6 +1857,11 @@ class NetLabHandler(SimpleHTTPRequestHandler):
         route = self.api_route()
         if route is None:
             return super().do_GET()
+        if not self.class_allowed(route):
+            return None
+
+        if route == "class":
+            return self.class_info()
 
         if route == "health":
             return self.send_json(
@@ -1681,6 +1926,10 @@ class NetLabHandler(SimpleHTTPRequestHandler):
         route = self.api_route()
         if not self.write_allowed(needs_json=route is not None and route.startswith(("labs/", "learners/"))):
             return None
+        if not self.class_allowed(route):
+            return None
+        if route == "class":
+            return self.class_enter()
         if route is not None and route.startswith("trash/") and route.endswith("/restore"):
             try:
                 name = restore_lab(unquote(route[len("trash/"):-len("/restore")]))
@@ -1724,6 +1973,8 @@ class NetLabHandler(SimpleHTTPRequestHandler):
     def do_DELETE(self):
         route = self.api_route()
         if not self.write_allowed(needs_json=False):
+            return None
+        if not self.class_allowed(route):
             return None
         if route is not None and route.startswith("teacher/learners/"):
             return self.teacher_change_learner(route, deleted=True)
@@ -1870,6 +2121,9 @@ def main():
 
     if not (PUBLIC_DIR / "index.html").is_file():
         print(f"! ไม่พบไฟล์หน้าเว็บที่ {PUBLIC_DIR / 'index.html'}")
+        sys.exit(1)
+    if SETUP_CODE and len(SETUP_CODE) < MIN_SETUP_CODE:
+        print(f"! NETLAB_SETUP_CODE ต้องยาวอย่างน้อย {MIN_SETUP_CODE} ตัว")
         sys.exit(1)
     LABS_DIR.mkdir(parents=True, exist_ok=True)
 
