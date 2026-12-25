@@ -1528,8 +1528,11 @@ class NetLabHandler(SimpleHTTPRequestHandler):
 
     def from_other_site(self):
         """เว็บอื่นสั่งเบราว์เซอร์ของผู้ใช้ให้ส่งคำขอมา  เบราว์เซอร์จะแนบ Origin ของเว็บนั้นมาเอง ปลอมไม่ได้"""
-        if self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"):
+        site = self.headers.get("Sec-Fetch-Site")
+        if site in ("cross-site", "same-site"):
             return True
+        if site == "same-origin":
+            return False  # เบราว์เซอร์ยืนยันเอง ไม่ต้องเทียบ Host ซึ่ง proxy ของโฮสต์อาจเปลี่ยน
         origin = self.headers.get("Origin")
         return origin is not None and urlparse(origin).netloc.lower() != (self.headers.get("Host") or "").lower()
 
