@@ -31,7 +31,7 @@
 .board thead .who { z-index: 2; background: var(--hover); }
 .board .count { font-variant-numeric: tabular-nums; }
 .board .yes { color: var(--ok); font-weight: 700; }
-.board .no { color: rgba(255, 255, 255, .45); }
+.board .no { color: var(--ink-soft); }
 .board td:last-child button + button { margin-left: 6px; }
 .board #r-rows td:not(.who), #rooms thead th { text-align: left; }
 .board .left { text-align: left; white-space: normal; overflow-wrap: anywhere; }
@@ -63,14 +63,14 @@
 .for-teacher { color: var(--amber); }
 .teacher main { padding: 0 16px 16px; }
 .teacher main > #status { border: 0; color: var(--ink); }
-.teacher main select { background: #3b3379; }
-.gate, .board, .panel { border: 1px solid var(--line); border-radius: 22px; background: var(--glass); backdrop-filter: blur(14px); }
+.teacher main select { background: var(--solid-field); }
+.gate, .board, .panel { border: 1px solid var(--line); border-radius: 22px; background: var(--panel); }
 .gate { padding: 28px; }
 .gate h2 { font-size: 24px; }
 .board { padding: 16px; }
 .board-scroll { border-radius: 12px; background: transparent; }
-.board thead th, .board thead .who { background: #322a70; }
-.board .who { background: #2a2360; }
+.board thead th, .board thead .who { background: var(--raise); }
+.board .who { background: var(--panel); }
 .panel { overflow: hidden; }
 .panel > * { padding: 18px 20px; }
 @media (max-width: 860px) { .panel { overflow-y: auto; } }
@@ -109,3 +109,5 @@
 #detail ul { margin: 0; padding-left: 18px; }
 @media (max-width: 1240px) { .teacher .topbar { display: flex; flex-wrap: nowrap; height: auto; overflow: auto hidden; } .teacher .topbar > * { flex: none; width: auto; overflow: visible; } }
 @media (max-height: 560px), (max-width: 860px) { #rooms { grid-template-rows: auto auto auto; align-content: start; overflow-y: auto; } #rooms .board-scroll { overflow: auto hidden; } }
+.teacher #btn-theme { flex: none; padding: 7px 8px; border: 0; border-radius: var(--r); background: transparent; }
+.teacher #btn-theme:hover { background: var(--chrome-2); }

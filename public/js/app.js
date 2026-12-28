@@ -63,6 +63,7 @@
   const terminals = new Map(); // devId -> {lines, history, busy, session, draft}
   let openDevice = null;       // {id, tab}
   let saveTimer = null;
+  const menuPhone = window.matchMedia('(max-width: 860px), (max-height: 560px)');
   let watchOnly = false;       // แท็บที่ผู้สอนเปิดดูห้อง ไม่เขียนทับแล็บและความคืบหน้าที่เก็บในเครื่องนี้
   let room = null;             // ห้องที่กำลังทำแล็บร่วมกัน
 
@@ -97,6 +98,8 @@
   /* ------------------------------------------------------------------ */
   /* มุมมอง: เลื่อน / ซูม                                                 */
   /* ------------------------------------------------------------------ */
+  let lastFit = null; // มุมมองล่าสุดที่จัดพอดีจอ ใช้ดูว่าผู้ใช้เลื่อนหรือซูมเองแล้วหรือยัง
+
   function applyView() {
     const v = state.view;
     viewport.setAttribute('transform', `translate(${v.x} ${v.y}) scale(${v.scale})`);
@@ -126,12 +129,15 @@
 
   function fitView() {
     const rect = canvas.getBoundingClientRect();
-    // บนมือถือปุ่มซูมอยู่บนผัง จึงกันที่ด้านล่างไว้ไม่ให้บังอุปกรณ์
+    // เครื่องมือแก้ผังอยู่ด้านบนและปุ่มซูมอยู่ด้านล่างของผัง จึงกันที่ไว้ไม่ให้บังอุปกรณ์ เท่ากันทุกแท็บ ผังจะได้ไม่ขยับ
     const zoom = document.querySelector('.zoom').getBoundingClientRect();
-    if (zoom.right > rect.left) rect.height = Math.max(120, zoom.top - rect.top);
+    const top = Math.max(menuPhone.matches ? 58 : 62, $('edit-strip').getBoundingClientRect().bottom - rect.top + 6); // จอแคบมากเครื่องมือขึ้นสองแถว
+    const bottom = zoom.top - rect.top > top ? zoom.top : rect.bottom; // จอเตี้ยปุ่มซูมย้ายไปอยู่แถวบน
+    rect.height = Math.max(100, bottom - rect.top - top);
     const devices = [...net.devices.values()];
     if (!devices.length) {
-      state.view = { x: rect.width / 2, y: rect.height / 2, scale: 1 };
+      state.view = { x: rect.width / 2, y: top + rect.height / 2, scale: 1 };
+      lastFit = { ...state.view };
       applyView();
       return;
     }
@@ -146,9 +152,26 @@
     state.view = {
       scale,
       x: rect.width / 2 - ((minX + maxX) / 2) * scale,
-      y: rect.height / 2 - ((minY + maxY) / 2) * scale,
+      y: top + rect.height / 2 - ((minY + maxY) / 2) * scale,
     };
+    lastFit = { ...state.view };
     applyView();
+  }
+
+  /** เปลี่ยนขนาดพื้นที่ผังโดยไม่ทำให้อุปกรณ์หลุดจอ ถ้าผู้ใช้เลื่อนหรือซูมเองไว้และยังเห็นครบ จะไม่ขยับให้ */
+  function keepView(change) {
+    const inView = () => {
+      const { width, height } = canvas.getBoundingClientRect();
+      const { x, y, scale } = state.view;
+      return [...net.devices.values()].every((d) => {
+        const [sx, sy] = [d.x * scale + x, d.y * scale + y];
+        return sx >= 20 && sy >= 20 && sx <= width - 20 && sy <= height - 20;
+      });
+    };
+    const fitted = lastFit && ['x', 'y', 'scale'].every((key) => lastFit[key] === state.view[key]);
+    const before = inView();
+    change();
+    if (fitted || (before && !inView())) fitView();
   }
 
   /* ------------------------------------------------------------------ */
@@ -303,7 +326,9 @@
   }
 
   /** สีตัวอักษรอัตโนมัติ เลือกเข้มหรือขาวตามสีพื้น */
-  const inkOn = (paper) => (paper === 'transparent' || luminance(paper) < 0.24 ? '#ffffff' : '#2a1b4a');
+  const isLight = () => document.documentElement.classList.contains('light');
+  const groundColor = () => (isLight() ? '#f1effb' : '#3b3169'); // สีพื้นผังโดยประมาณ ใช้เมื่อโน้ตไม่มีกระดาษ
+  const inkOn = (paper) => (luminance(paper === 'transparent' ? groundColor() : paper) < 0.24 ? '#ffffff' : '#2a1b4a');
 
   function styleNote(node, look, paper) {
     Object.assign(node.style, {
@@ -457,7 +482,41 @@
       button.setAttribute('aria-pressed', String(button.dataset.tool === tool));
     }
     $('status-hint').textContent = HINTS[tool];
+    if (TOOL_WORK[tool] && TOOL_WORK[tool] !== document.body.dataset.work) showWork(TOOL_WORK[tool]);
     render();
+  }
+
+  /* ---------- 4 แท็บ: ต่อผัง ทดสอบ ตรวจสอบ เรียน ---------- */
+  // เครื่องมือที่อยู่ในแท็บใดแท็บหนึ่ง (เลือก/ย้ายใช้ได้ทุกแท็บ) คีย์ลัดจึงพาไปแท็บที่ถูกได้เอง
+  const TOOL_WORK = { multi: 'build', cable: 'build', delete: 'build', area: 'build', ping: 'test', trace: 'test', service: 'test', table: 'check' };
+  const WORKS = ['build', 'test', 'check', 'learn'];
+
+  function showWork(work) {
+    if (document.body.dataset.work !== work) {
+      keepView(() => {
+        document.body.dataset.work = work;
+        for (const name of WORKS) {
+          $('work-' + name).setAttribute('aria-selected', String(name === work));
+          $('work-' + name).tabIndex = name === work ? 0 : -1;
+          $('page-' + name).hidden = name !== work;
+        }
+        updatePanel();
+      });
+    }
+    if (TOOL_WORK[state.tool] && TOOL_WORK[state.tool] !== work) setTool('select');
+  }
+
+  /** แผงขวามีเฉพาะตอนที่มีเรื่องให้ดู: แท็บทดสอบ โจทย์ ผลเส้นทาง หรือกำลังเดินทีละขั้น */
+  function updatePanel() {
+    const testing = document.body.dataset.work === 'test';
+    const title = (testing && 'การเดินทางของข้อมูล') || (!$('lesson-card').hidden && 'โจทย์') || (!$('trace-card').hidden && 'ผลตรวจเส้นทาง') || (!$('sim-controls').hidden && 'เดินทีละขั้น');
+    if (title) $('events-title').textContent = title;
+    if ($('events-panel').hidden === !title) return;
+    keepView(() => {
+      $('events-panel').hidden = !title;
+      $('events-fold').hidden = !title;
+      document.body.classList.toggle('panel-off', !title);
+    });
   }
 
   function select(kind, id) {
@@ -914,7 +973,8 @@
     if (tool) setTool(tool);
     else if (action) action();
     else if (e.code === 'KeyN') addDeviceAtCenter('note');
-    else if (e.code === 'KeyE') toggleMenu();
+    else if (e.code === 'KeyE') toggleSide();
+    else if (/^(Digit|Numpad)[1-4]$/.test(e.code)) showWork(WORKS[Number(e.code.slice(-1)) - 1]);
     else if (e.code === 'KeyL') walkLinks();
     else if (e.code === 'KeyF') fitView();
     else if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') zoomCenter(1.2);
@@ -1128,16 +1188,18 @@
   });
 
   for (const button of document.querySelectorAll('.tool[data-tool]')) {
-    button.addEventListener('click', () => (button.dataset.tool === 'area' ? startAreaTool() : setTool(button.dataset.tool)));
+    button.addEventListener('click', () => {
+      const { tool } = button.dataset;
+      if (tool === 'area' && state.tool !== 'area') startAreaTool();
+      else setTool(state.tool === tool ? 'select' : tool); // กดซ้ำเพื่อเลิกใช้
+    });
   }
   $('btn-note').addEventListener('click', () => addDeviceAtCenter('note'));
   $('btn-audit').addEventListener('click', () => openAudit());
   $('btn-subnet').addEventListener('click', () => openSubnet());
   $('btn-plan').addEventListener('click', () => openPlan());
-  /* ---------- เมนูอุปกรณ์ด้านข้าง ---------- */
+  /* ---------- รายการอุปกรณ์ในแท็บต่อผัง ---------- */
   const MENU_KEY = 'netlab.device-menu';
-  const menuDocked = window.matchMedia('(min-width: 1181px) and (min-height: 561px)'); // จอกว้าง: อยู่ข้างผัง จอเล็ก: ลอยทับผัง
-  const menuPhone = window.matchMedia('(max-width: 860px), (max-height: 560px)');
 
   function buildDeviceMenu() {
     const defs = canvas.querySelector('defs');
@@ -1149,7 +1211,19 @@
     for (const [group, title, types] of NL.MODEL_GROUPS) {
       const models = Object.keys(NL.MODELS).filter((key) => NL.MODELS[key].group === group);
       const grid = el('div', { className: 'device-grid' }, [...types, ...models].map(deviceItem));
-      $('device-list').append(el('section', { className: 'device-group' }, [el('h3', { textContent: title }), grid]));
+      const head = el('button', { type: 'button' }, [title, el('span', { textContent: grid.children.length })]);
+      const section = el('section', { className: 'device-group' }, [el('h3', {}, [head]), grid]);
+      head.addEventListener('click', () => openGroup(section.classList.contains('open') ? null : section));
+      $('device-list').append(section);
+    }
+    openGroup($('device-list').firstElementChild);
+  }
+
+  /** เปิดหมวดเดียว หมวดอื่นพับไว้ */
+  function openGroup(section) {
+    for (const group of $('device-list').children) {
+      group.classList.toggle('open', group === section);
+      group.querySelector('h3 button').setAttribute('aria-expanded', String(group === section));
     }
   }
 
@@ -1167,7 +1241,6 @@
     item.append(el('span', { textContent: label }));
     item.addEventListener('click', () => {
       const dev = addDeviceAtCenter(key);
-      if (menuPhone.matches) showMenu(false); // เมนูบังผังอยู่ ปิดให้เห็นของที่เพิ่งวาง
       if (model) toast(`เพิ่ม ${dev.name} แล้ว: ${model.about}`, 'ok');
     });
     item.addEventListener('dragstart', (e) => {
@@ -1180,6 +1253,7 @@
   function filterDevices() {
     const words = $('device-search').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     let found = 0;
+    $('device-list').classList.toggle('searching', words.length > 0); // ตอนค้นหาแสดงทุกหมวดที่มีของตรงคำ
     for (const group of $('device-list').children) {
       let shown = 0;
       for (const item of group.querySelectorAll('.device-item')) {
@@ -1192,51 +1266,88 @@
     $('device-note').textContent = found ? 'ลากไปวาง หรือคลิกเพื่อเพิ่ม' : 'ไม่พบอุปกรณ์นี้ ลองใช้คำอื่น';
   }
 
-  function showMenu(open) {
-    $('device-menu').hidden = !open;
-    document.body.classList.toggle('menu-open', open);
+  /* ---------- ย่อและขยายแผงซ้าย ---------- */
+  const phoneTall = window.matchMedia('(max-width: 860px) and (min-height: 561px)'); // แผงอยู่ใต้ผัง
+  const narrow = window.matchMedia('(max-width: 860px)'); // แคบเกินกว่าจะเปิดแผงซ้ายและขวาพร้อมกัน
+  const sideOpen = () => !document.body.classList.contains('side-folded');
+
+  function showSide(open) {
+    if (open && narrow.matches) showEvents(false);
+    keepView(() => document.body.classList.toggle('side-folded', !open));
+    const label = open ? 'ย่อแผงซ้าย' : 'ขยายแผงซ้าย';
     $('btn-devices').setAttribute('aria-expanded', String(open));
-    $('btn-devices').classList.toggle('open', open);
+    $('btn-devices').setAttribute('aria-label', label);
+    $('btn-devices').title = `${label} (E)`;
   }
 
-  /** ผู้ใช้กดเปิดหรือปิดเอง: จำไว้เฉพาะจอกว้าง ซึ่งเมนูกินที่ของผัง */
-  function toggleMenu(open = $('device-menu').hidden) {
-    const inside = $('device-menu').contains(document.activeElement);
-    showMenu(open);
-    if (!open && inside) $('btn-devices').focus();
-    if (!menuDocked.matches) return;
-    fitView();
+  /** ผู้ใช้กดเอง: จำไว้เฉพาะจอกว้าง */
+  function toggleSide() {
+    const open = !sideOpen();
+    if (!open && $('side-panel').contains(document.activeElement)) canvas.focus();
+    showSide(open);
+    if (menuPhone.matches) return;
     try {
       localStorage.setItem(MENU_KEY, open ? 'open' : 'closed');
     } catch (err) {
-      console.warn('จำสถานะเมนูไม่ได้', err);
+      console.warn('จำสถานะแผงซ้ายไม่ได้', err);
     }
-  }
-
-  function defaultMenu() {
-    let saved = null;
-    try {
-      saved = localStorage.getItem(MENU_KEY);
-    } catch (err) {
-      console.warn('อ่านสถานะเมนูไม่ได้', err);
-    }
-    showMenu(menuDocked.matches && saved !== 'closed');
   }
 
   buildDeviceMenu();
-  defaultMenu();
-  menuDocked.addEventListener('change', defaultMenu);
-  $('btn-devices').addEventListener('click', () => toggleMenu());
-  $('menu-close').addEventListener('click', () => toggleMenu(false));
+  try {
+    if (!menuPhone.matches && localStorage.getItem(MENU_KEY) === 'closed') showSide(false);
+  } catch (err) {
+    console.warn('อ่านสถานะแผงซ้ายไม่ได้', err);
+  }
+  $('btn-devices').addEventListener('click', toggleSide);
+  for (const work of WORKS) {
+    $('work-' + work).addEventListener('click', () => {
+      // แตะแท็บที่เปิดอยู่ซ้ำบนมือถือแนวตั้ง = ย่อหรือขยายแผง ซึ่งไม่มีปุ่มที่ขอบ
+      if (document.body.dataset.work === work && phoneTall.matches) toggleSide();
+      else if (!sideOpen()) showSide(true);
+      showWork(work);
+    });
+  }
+  $('work-tabs').addEventListener('keydown', (e) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const work = WORKS[(WORKS.indexOf(document.body.dataset.work) + step + WORKS.length) % WORKS.length];
+    showWork(work);
+    $('work-' + work).focus();
+  });
+
+  /* ---------- เมนูแล็บ ---------- */
+  function showLabMenu(open) {
+    $('lab-list').hidden = !open;
+    $('btn-lab').setAttribute('aria-expanded', String(open));
+  }
+  $('btn-lab').addEventListener('click', () => showLabMenu($('lab-list').hidden));
+  $('lab-list').addEventListener('click', (e) => e.target.closest('button') && showLabMenu(false));
+  $('lab-menu').addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || $('lab-list').hidden) return;
+    e.stopPropagation();
+    showLabMenu(false);
+    $('btn-lab').focus();
+  });
+  $('lab-menu').addEventListener('focusout', (e) => {
+    if (e.relatedTarget && !$('lab-menu').contains(e.relatedTarget)) showLabMenu(false);
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (!$('lab-menu').contains(e.target)) showLabMenu(false);
+  }, true);
+  document.addEventListener('netlab-theme', () => render()); // สีตัวอักษรของโน้ตไม่มีกระดาษขึ้นกับสีพื้น
+
   $('device-search').addEventListener('input', filterDevices);
-  $('device-menu').addEventListener('keydown', (e) => {
+  $('page-build').addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     e.stopPropagation();
     e.preventDefault();
     if ($('device-search').value) {
       $('device-search').value = '';
       filterDevices();
-    } else toggleMenu(false);
+    } else canvas.focus();
   });
   $('stage').addEventListener('dragover', (e) => {
     e.preventDefault();
@@ -1429,6 +1540,7 @@
   function updateSimState() {
     const simulation = sim.mode === 'simulation';
     $('sim-controls').hidden = !simulation;
+    updatePanel();
     if (!simulation) return;
     const work = sim.hasWork();
     $('sim-step').disabled = !work || sim.busy || sim.playing;
@@ -1444,7 +1556,8 @@
   /** จอเล็กพับแผงเหตุการณ์ไว้ เพื่อให้ผังมีที่มากที่สุด (จอกว้างแสดงตลอด) */
   function showEvents(open) {
     if (open) foldEvents(false);
-    document.body.classList.toggle('events-open', open);
+    if (open && narrow.matches && sideOpen()) showSide(false);
+    if (document.body.classList.contains('events-open') !== open) keepView(() => document.body.classList.toggle('events-open', open));
     $('events-toggle').textContent = open ? 'ซ่อน' : 'แสดง';
     $('events-toggle').setAttribute('aria-expanded', String(open));
   }
@@ -1453,15 +1566,18 @@
 
   function foldEvents(folded) {
     if (document.body.classList.contains('events-folded') === folded) return;
-    document.body.classList.toggle('events-folded', folded);
+    keepView(() => document.body.classList.toggle('events-folded', folded));
     const label = folded ? 'ขยาย' : 'ย่อ';
     $('events-fold').setAttribute('aria-expanded', String(!folded));
-    $('events-fold').setAttribute('aria-label', `${label}แผงการเดินทางของข้อมูล`);
-    $('events-fold').title = `${label}แผง`;
-    if ($('events-fold').offsetParent) fitView();
+    $('events-fold').setAttribute('aria-label', `${label}แผงขวา`);
+    $('events-fold').title = `${label}แผงขวา`;
   }
 
   $('events-fold').addEventListener('click', () => {
+    if (menuPhone.matches) { // จอเตี้ย: แผงขวาปิดไว้ก่อน เปิดเมื่อเรียกใช้
+      showEvents(!document.body.classList.contains('events-open'));
+      return;
+    }
     const folded = !document.body.classList.contains('events-folded');
     foldEvents(folded);
     try {
@@ -1475,6 +1591,15 @@
   } catch (err) {
     console.warn('อ่านสถานะแผงไม่ได้', err);
   }
+  $('filter-toggle').addEventListener('click', () => {
+    $('filters').hidden = !$('filters').hidden;
+    $('filter-toggle').setAttribute('aria-expanded', String(!$('filters').hidden));
+  });
+  $('filters').addEventListener('change', () => {
+    const boxes = [...$('filters').querySelectorAll('input')];
+    const on = boxes.filter((box) => box.checked).length;
+    $('filter-toggle').textContent = on === boxes.length ? 'กรอง' : `กรอง ${on}/${boxes.length}`;
+  });
   $('events-toggle').addEventListener('click', () => showEvents(!document.body.classList.contains('events-open')));
 
   function setMode(mode) {
@@ -1536,7 +1661,7 @@
   }
   $('btn-keys').addEventListener('click', () => keysDialog.showModal());
   deviceDialog.addEventListener('close', () => {
-    openDevice = null;
+    if (!deviceDialog.open) openDevice = null; // เหตุการณ์ปิดมาช้ากว่าการเปิดเครื่องถัดไปได้
   });
 
   /* ---------- สาย: ตรวจและเปลี่ยนคุณภาพ ---------- */
@@ -1831,8 +1956,7 @@
       paperNode.style.width = `${look.width}px`;
       paperNode.style.background = paper;
       for (const [button, isOn] of buttons) button.setAttribute('aria-pressed', String(isOn()));
-      // พื้นผังเป็นสีม่วงเข้ม ใช้เทียบเมื่อไม่มีกระดาษ
-      const [a, b] = [luminance(look.ink || inkOn(paper)), luminance(paper === 'transparent' ? '#3b3169' : paper)];
+      const [a, b] = [luminance(look.ink || inkOn(paper)), luminance(paper === 'transparent' ? groundColor() : paper)];
       warning.textContent = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) < 3 ? 'สีตัวอักษรใกล้กับสีพื้น อาจอ่านยาก' : '';
     }
 
@@ -4050,6 +4174,7 @@
     const card = $('trace-card');
     const { trace } = state;
     card.hidden = !trace;
+    updatePanel();
     if (!trace) return;
     const [from, to] = [nameOf(trace.fromId), nameOf(trace.toId)];
     const close = el('button', { type: 'button', textContent: 'ปิด' });
@@ -5055,6 +5180,7 @@
       demoDialog.close();
       state.labName = '';
       loadLab(demo.make());
+      showWork('test'); // แล็บตัวอย่างต่อเสร็จแล้ว สิ่งที่ทำต่อคือทดสอบ
       toast(demo.tip);
     });
     $('demo-list').append(button);
@@ -5298,6 +5424,7 @@
   function startLesson(lesson) {
     state.labName = '';
     loadLab(lesson.lab(), lesson);
+    showWork(lesson.fault ? 'test' : 'build'); // โจทย์อยู่แผงขวา เครื่องมือที่ต้องใช้อยู่แผงซ้าย
     fitView();
   }
 
@@ -5331,6 +5458,7 @@
     const lesson = lessonState.current;
     renderAuditLock();
     card.hidden = !lesson;
+    updatePanel();
     if (!lesson) return;
     if (lesson.fault) {
       renderFaultCard(card, lesson);
@@ -5940,6 +6068,9 @@
     const button = $('btn-rooms');
     button.textContent = room ? `${room.watch ? 'กำลังดู' : 'ห้อง'} ${room.name} (${room.members.length})` : 'ทำร่วมกัน';
     button.classList.toggle('in-room', Boolean(room));
+    // อยู่ในห้องแล้วต้องเห็นชื่อห้องตลอด จึงย้ายปุ่มออกจากเมนูมาไว้บนแถบ
+    if (room) $('lab-menu').before(button);
+    else $('lab-list').append(button);
     $('room-out').hidden = Boolean(room);
     $('room-in').hidden = !room;
     if (!room) return;

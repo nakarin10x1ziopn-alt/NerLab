@@ -80,7 +80,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "NetLab"
-APP_VERSION = "4.4.1"
+APP_VERSION = "4.5.0"
 
 BASE_DIR = Path(__file__).resolve().parent
 PUBLIC_DIR = BASE_DIR / "public"
