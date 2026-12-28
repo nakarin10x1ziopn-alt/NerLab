@@ -271,7 +271,7 @@
       const closed = ends.filter((x) => net.isClosed(x.dev.ports[x.index]));
       for (const x of closed) {
         const port = x.dev.ports[x.index];
-        add('bad', x.dev, `พอร์ต ${port.name} (ไป ${other(x)}) ${port.off ? 'ปิดอยู่' : 'ถูก Port Security ปิด'}`, port.off ? 'เปิดพอร์ตในหน้าตั้งค่า หรือใช้คำสั่ง no shutdown' : 'แก้เครื่องที่ผิดกฎ แล้วเปิดพอร์ตใหม่ในแท็บ Port Security');
+        add('bad', x.dev, `พอร์ต ${port.name} (ไป ${other(x)}) ${port.off ? 'ปิดอยู่' : 'ถูก Port Security ปิด'}`, port.off ? 'เปิดพอร์ตในหน้าตั้งค่า หรือใช้คำสั่ง no shutdown' : 'แก้เครื่องที่ผิดกฎ แล้วเปิดพอร์ตใหม่ในแท็บความปลอดภัย เลือก Port Security');
       }
       if (!closed.length) {
         const odd = ends.find((x) => net.portIssue(x.dev, x.index));

@@ -575,7 +575,7 @@
       goal: 'พอร์ตของ PC1 ถูกปิดไว้ ให้เปิดใช้ แล้วตั้งพอร์ต p3 ของ Switch0 ให้รับเฉพาะ PC2 เครื่องอื่นที่มาต่อ Hub0 ต้องใช้ไม่ได้',
       hints: [
         'ดับเบิลคลิก Switch0 ดูว่าพอร์ตไหนไม่ได้ติ๊ก “เปิด” ไฟบนสายของพอร์ตนั้นเป็นสีแดง',
-        'แท็บ Port Security เปิดที่ p3 จำนวนสูงสุด 1 แล้วใส่ MAC ของ PC2 (ดูด้วย ipconfig /all ที่ PC2) หรือติ๊ก “จำถาวร” แล้ว Ping จาก PC2 เป็นเครื่องแรก',
+        'แท็บความปลอดภัย เลือก Port Security เปิดที่ p3 จำนวนสูงสุด 1 แล้วใส่ MAC ของ PC2 (ดูด้วย ipconfig /all ที่ PC2) หรือติ๊ก “จำถาวร” แล้ว Ping จาก PC2 เป็นเครื่องแรก',
       ],
       lab: () => ({
         devices: [
@@ -623,7 +623,7 @@
       id: 'etherchannel',
       title: 'EtherChannel',
       goal: 'Switch ต่อกัน 2 สายแต่ STP ปิดไว้หนึ่งสาย รวมทั้งสองสายเป็น EtherChannel ด้วย LACP ให้ใช้งานได้ทั้งคู่',
-      hints: ['ดับเบิลคลิก Switch แล้วเปิดแท็บ EtherChannel ใส่ p7 และ p8 ไว้กลุ่มเดียวกัน', 'ต้องตั้งทั้ง Switch0 และ Switch1 โดยมีอย่างน้อยหนึ่งฝั่งเป็น LACP Active'],
+      hints: ['ดับเบิลคลิก Switch แล้วเปิดแท็บเพิ่มเติม เลือก EtherChannel ใส่ p7 และ p8 ไว้กลุ่มเดียวกัน', 'ต้องตั้งทั้ง Switch0 และ Switch1 โดยมีอย่างน้อยหนึ่งฝั่งเป็น LACP Active'],
       lab: () => ({
         devices: [box('switch', 'sw0', 'Switch0', -180, -80), box('switch', 'sw1', 'Switch1', 180, -80), pc('pc0', 'PC0', -180, 110, '192.168.1.1'), pc('pc1', 'PC1', 180, 110, '192.168.1.2')],
         links: [wire('sw0', 6, 'sw1', 6), wire('sw0', 7, 'sw1', 7), wire('pc0', 0, 'sw0', 0), wire('pc1', 0, 'sw1', 0)],
@@ -639,7 +639,7 @@
       id: 'layer3-switch',
       title: 'Switch Layer 3',
       goal: 'ให้ Sales (VLAN 10) และ HR (VLAN 20) คุยข้ามกันได้ด้วย Switch0 ตัวเดียว โดยไม่ใช้ Router',
-      hints: ['ดับเบิลคลิก Switch0 เปิดแท็บ Layer 3 แล้วเปิดใช้งาน', 'ตั้ง IP ให้ vlan10 เป็น 192.168.10.254 และ vlan20 เป็น 192.168.20.254 ตาม Default Gateway ที่ PC ตั้งไว้'],
+      hints: ['ดับเบิลคลิก Switch0 เปิดแท็บเพิ่มเติม เลือก Layer 3 แล้วเปิดใช้งาน', 'ตั้ง IP ให้ vlan10 เป็น 192.168.10.254 และ vlan20 เป็น 192.168.20.254 ตาม Default Gateway ที่ PC ตั้งไว้'],
       lab: () => ({
         devices: [
           box('switch', 'sw0', 'Switch0', 0, -100, { ports: [{ vlan: 10 }, { vlan: 10 }, { vlan: 20 }, { vlan: 20 }] }),
@@ -691,8 +691,8 @@
     {
       id: 'config-template',
       title: 'วาง Config ทั้งชุด',
-      goal: 'Switch0 และ Router0 ยังเป็นค่าโรงงาน ใช้แม่แบบ “แยก VLAN” ในแท็บ Config ให้ Sales อยู่ VLAN 10 และ HR อยู่ VLAN 20 โดยคุยข้ามกันได้ แล้วบันทึกทั้งสองเครื่อง',
-      hints: ['เปิดแท็บ Config ของ Switch0 กด “วาง Config” เลือกแม่แบบ “แยก VLAN: พอร์ตผู้ใช้และ Trunk” แล้วกด “ตรวจก่อนใช้”', 'ที่ Router0 ใช้แม่แบบ Router-on-a-stick แล้วกด “บันทึกเป็น startup-config” ทั้งสองเครื่อง'],
+      goal: 'Switch0 และ Router0 ยังเป็นค่าโรงงาน ใช้แม่แบบ “แยก VLAN” ในแท็บคำสั่ง เลือก Config ให้ Sales อยู่ VLAN 10 และ HR อยู่ VLAN 20 โดยคุยข้ามกันได้ แล้วบันทึกทั้งสองเครื่อง',
+      hints: ['เปิดแท็บคำสั่งของ Switch0 เลือก Config กด “วาง Config” เลือกแม่แบบ “แยก VLAN: พอร์ตผู้ใช้และ Trunk” แล้วกด “ตรวจก่อนใช้”', 'ที่ Router0 ใช้แม่แบบ Router-on-a-stick แล้วกด “บันทึกเป็น startup-config” ทั้งสองเครื่อง'],
       lab: () => ({
         devices: [
           box('router', 'r0', 'Router0', 0, -190), box('switch', 'sw0', 'Switch0', 0, -40),
@@ -905,7 +905,7 @@
       id: 'dhcp-snooping',
       title: 'กัน DHCP ปลอม',
       goal: 'มีคนเสียบ FakeDHCP เข้ามาแจก Gateway ปลอม ให้ PC0 และ PC1 รับ IP จาก RealDHCP (192.168.1.10) เท่านั้น โดยไม่ถอดหรือปิด FakeDHCP',
-      hints: ['แท็บ กัน DHCP/ARP ปลอม ของ Switch0 เปิด DHCP Snooping แล้วตั้งเชื่อถือ DHCP เฉพาะพอร์ต p8 ที่ไปหา RealDHCP', 'เครื่องที่รับค่าปลอมไปแล้วต้องขอใหม่ พิมพ์ ipconfig /renew ที่ PC0 และ PC1'],
+      hints: ['แท็บความปลอดภัย เลือก กัน DHCP/ARP ปลอม ของ Switch0 เปิด DHCP Snooping แล้วตั้งเชื่อถือ DHCP เฉพาะพอร์ต p8 ที่ไปหา RealDHCP', 'เครื่องที่รับค่าปลอมไปแล้วต้องขอใหม่ พิมพ์ ipconfig /renew ที่ PC0 และ PC1'],
       lab: () => {
         const dhcp = (from, gateway) => ({ services: { dhcp: { on: true, pools: [{ start: `192.168.1.${from}`, end: `192.168.1.${from + 20}`, mask: MASK, gateway, dns: '' }] } } });
         return {

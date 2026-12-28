@@ -1661,6 +1661,9 @@
   }
   $('btn-keys').addEventListener('click', () => keysDialog.showModal());
   deviceDialog.addEventListener('close', () => {
+    const left = openDevice && !deviceDialog.open && switchEdits.get(openDevice.id);
+    const dev = left && net.devices.get(openDevice.id);
+    if (dev && (Object.keys(left.sw).length || Object.keys(left.ports).length)) toast(`${dev.name} มีค่าที่แก้ไว้แต่ยังไม่ได้บันทึก เปิดอีกครั้งเพื่อบันทึก`);
     if (!deviceDialog.open) openDevice = null; // เหตุการณ์ปิดมาช้ากว่าการเปิดเครื่องถัดไปได้
   });
 
@@ -1707,7 +1710,7 @@
   }
 
   function tabsFor(dev) {
-    const tabs = [['config', dev.area ? 'กรอบ' : dev.type === 'note' ? 'ข้อความ' : 'ตั้งค่า']];
+    const tabs = [['config', dev.area ? 'กรอบ' : dev.type === 'note' ? 'ข้อความ' : dev.type === 'switch' ? 'พอร์ต' : 'ตั้งค่า']];
     if (dev.type === 'server') tabs.push(['dhcp', 'DHCP'], ['dns', 'DNS'], ['web', 'เว็บ']);
     if (NL.isHost(dev)) tabs.push(['ipv6', 'IPv6'], ['terminal', 'Command Prompt'], ['arp', 'ตาราง ARP']);
     if (dev.type === 'switch') tabs.push(['vlan', 'VLAN'], ['security', 'Port Security'], ['guard', 'กัน DHCP/ARP ปลอม'], ['channel', 'EtherChannel'], ['layer3', 'Layer 3']);
@@ -1718,10 +1721,31 @@
     return tabs;
   }
 
+  // แท็บของ Switch ที่ใช้คู่กันรวมไว้ในแท็บเดียว แล้วเลือกต่อด้วยแท็บย่อย (แท็บที่ไม่อยู่ในนี้แสดงเดี่ยว)
+  const SWITCH_TABS = [
+    ['พอร์ต', ['config']],
+    ['VLAN', ['vlan']],
+    ['ความปลอดภัย', ['security', 'guard']],
+    ['คำสั่ง', ['terminal', 'text']],
+    ['ตาราง MAC', ['mac']],
+    ['เพิ่มเติม', ['channel', 'layer3', 'routes', 'standby', 'arp']],
+  ];
+
+  /** [ชื่อแท็บ, [[key, ชื่อแท็บย่อย], ...]] ของอุปกรณ์ */
+  function tabGroups(dev) {
+    const tabs = tabsFor(dev);
+    if (dev.type !== 'switch') return tabs.map((tab) => [tab[1], [tab]]);
+    return SWITCH_TABS.map(([label, keys]) => {
+      const inside = tabs.filter(([key]) => keys.includes(key));
+      return [label + (inside.some(([, text]) => text.endsWith('*')) ? ' *' : ''), inside];
+    });
+  }
+
   function openDeviceDialog(id) {
     openDevice = { id, tab: 'config' };
     renderDeviceDialog();
     if (!deviceDialog.open) deviceDialog.showModal();
+    $('dd-body').scrollTop = 0; // หน้าต่างเดิมถูกใช้ซ้ำ จึงค้างตำแหน่งเลื่อนของเครื่องก่อนหน้า
   }
 
   function renderDeviceDialog() {
@@ -1732,20 +1756,32 @@
       return;
     }
     $('dd-title').textContent = dev.area ? 'กรอบพื้นที่' : dev.type === 'note' ? 'โน้ตบนผัง' : `${dev.name} (${NL.kindLabel(dev)})`;
+    const body = $('dd-body');
     const tabs = $('dd-tabs');
     tabs.replaceChildren();
     if (!tabsFor(dev).some(([key]) => key === openDevice.tab)) openDevice.tab = 'config'; // แท็บหายไปเพราะปิดความสามารถนั้น
-    for (const [key, label] of tabsFor(dev)) {
-      const button = el('button', { type: 'button', textContent: label, className: key === openDevice.tab ? 'active' : '' });
+    const tabButton = (label, active, key) => {
+      const button = el('button', { type: 'button', textContent: label, className: active ? 'active' : '' });
       button.setAttribute('role', 'tab');
-      button.setAttribute('aria-selected', String(key === openDevice.tab));
+      button.setAttribute('aria-selected', String(active));
       button.addEventListener('click', () => {
         openDevice.tab = key;
         renderDeviceDialog();
+        body.scrollTop = 0;
       });
-      tabs.append(button);
+      return button;
+    };
+    const sub = $('dd-sub');
+    sub.hidden = true;
+    sub.replaceChildren();
+    for (const [label, inside] of tabGroups(dev)) {
+      const active = inside.some(([key]) => key === openDevice.tab);
+      tabs.append(tabButton(label, active, inside[0][0]));
+      if (!active || inside.length < 2) continue;
+      sub.hidden = false;
+      sub.setAttribute('aria-label', label);
+      sub.append(...inside.map(([key, text]) => tabButton(text, key === openDevice.tab, key)));
     }
-    const body = $('dd-body');
     body.replaceChildren();
     deviceDialog.classList.toggle('wide', dev.type === 'server' || (dev.type === 'note' && !dev.area));
     deviceDialog.classList.toggle('widest', dev.type === 'switch' || dev.type === 'router');
@@ -2199,78 +2235,297 @@
     return [form, error];
   }
 
-  /* ---------- Switch: VLAN และ STP ---------- */
+  /* ---------- Switch: หน้าตู้ ตั้งค่าพอร์ต VLAN และ STP ---------- */
+  // ค่าที่แก้แต่ยังไม่ได้บันทึก เก็บเฉพาะช่องที่ต่างจากค่าจริง: id -> { sw: {}, ports: { ลำดับพอร์ต: {} } }
+  // ปิดหน้าต่างหรือสลับแท็บแล้วยังอยู่ และไม่ทับค่าที่คนอื่นในห้องแก้ในช่องอื่น
+  const switchEdits = new Map();
+  const VLAN_TONES = ['pc', 'server', 'switch', 'router', 'ap', 'smart', 'laptop', 'hub'];
+  const JACK = {
+    hole: '<path class="hole" d="M3 33V10h9V3h18v7h9v23z"/>',
+    off: '<path class="cross" d="M14 15l14 13M28 15L14 28"/>',
+    trunk: '<path class="fill" d="M9 16h24v3H9zM9 21h24v3H9zM9 26h24v3H9z"/>',
+    access: '<path class="fill" d="M9 16h24v13H9z"/>',
+  };
+
   function renderSwitchConfig(dev, body) {
-    const form = el('form', { className: 'router-form', noValidate: true });
-    const name = el('input', { id: 'f-name', value: dev.name, maxLength: 24, autocomplete: 'off', spellcheck: false });
-    form.append(el('div', { className: 'name-row' }, [el('label', { htmlFor: 'f-name', textContent: 'ชื่ออุปกรณ์' }), name]));
-    const stp = el('input', { type: 'checkbox', id: 'f-stp', checked: dev.stp });
+    const edits = switchEdits.get(dev.id) || { sw: {}, ports: {} };
+    switchEdits.set(dev.id, edits);
+    if (!openDevice.ports) openDevice.ports = new Set([0]);
+    const selected = openDevice.ports;
+    const roles = { root: 'Root', designated: 'Designated', blocked: 'ปิดกันวน' };
+    const valid = (v) => Number.isInteger(v) && v >= 1 && v <= 4094;
+
+    const portNow = (i) => {
+      const { off, mode, vlan, native, allowed, desc } = dev.ports[i];
+      return { off, mode, vlan, native, allowed, desc, ...edits.ports[i] };
+    };
+    const picked = () => [...selected].sort((a, b) => a - b);
+    /** ค่าที่พอร์ตที่เลือกมีเหมือนกัน หรือ undefined ถ้าต่างกัน */
+    const same = (key) => {
+      const values = picked().map((i) => portNow(i)[key]);
+      return values.length && values.every((v) => v === values[0]) ? values[0] : undefined;
+    };
+    const editPorts = (key, value) => {
+      for (const i of picked()) {
+        const patch = { ...edits.ports[i], [key]: value };
+        if (value === dev.ports[i][key]) delete patch[key];
+        if (Object.keys(patch).length) edits.ports[i] = patch;
+        else delete edits.ports[i];
+      }
+      error.textContent = '';
+      paint();
+    };
+    const editSwitch = (key, value) => {
+      if (value === dev[key]) delete edits.sw[key];
+      else edits.sw[key] = value;
+      error.textContent = '';
+      paint();
+    };
+    const nameOf = (vlan) => (dev.vlans.find((x) => x.vlan === vlan) || { name: vlan === 1 ? 'ค่าเริ่มต้น' : '' }).name;
+    const vlanList = () => [...new Set([1, ...dev.vlans.map((x) => x.vlan), ...dev.ports.map((p) => p.vlan), ...dev.ports.map((p, i) => portNow(i).vlan)])].filter(valid).sort((a, b) => a - b);
+    const vlanTone = (vlan) => `var(--t-${VLAN_TONES[Math.max(0, vlanList().indexOf(vlan)) % VLAN_TONES.length]})`;
+    const peerName = (i) => {
+      const peer = net.peer(dev.id, i);
+      return peer ? peer.dev.name : '';
+    };
+
+    /* ชื่อและ STP ของทั้งเครื่อง */
+    const form = el('form', { className: 'switch-form', noValidate: true });
+    const name = textInput(edits.sw.name ?? dev.name, 'ชื่ออุปกรณ์', { id: 'f-name', maxLength: 24 });
+    name.addEventListener('input', () => editSwitch('name', name.value.trim()));
+    const stp = checkbox(edits.sw.stp ?? dev.stp, 'กันสายวน (STP)', 'f-stp');
+    stp.addEventListener('change', () => editSwitch('stp', stp.checked));
     const priorities = Array.from({ length: 16 }, (_, i) => [String(i * 4096), String(i * 4096)]);
     if (!priorities.some(([value]) => value === String(dev.priority))) priorities.push([String(dev.priority), String(dev.priority)]);
-    const priority = dropdown(priorities, dev.priority, 'STP Priority');
-    form.append(el('div', { className: 'check-row' }, [
-      el('label', { className: 'choice-inline' }, [stp, ' เปิด STP กันสายวน']),
-      el('span', { className: 'muted', textContent: 'Priority' }), priority,
+    const priority = dropdown(priorities, edits.sw.priority ?? dev.priority, 'STP Priority');
+    priority.id = 'f-priority';
+    priority.addEventListener('change', () => editSwitch('priority', Number(priority.value)));
+    form.append(el('div', { className: 'switch-row' }, [
+      name,
+      el('label', { className: 'choice-inline' }, [stp, ' กันสายวน (STP)']),
+      el('label', { className: 'choice-inline' }, [el('span', { className: 'muted', textContent: 'Priority ' }), priority]),
       ...(dev.isRoot ? [el('span', { className: 'tag', textContent: 'เป็น Root Bridge' })] : []),
     ]));
-    const roles = { root: 'Root', designated: 'Designated', blocked: 'ปิดกันวน' };
-    const inputs = [];
-    const rows = dev.ports.map((port, index) => {
-      const open = checkbox(!port.off, `เปิดใช้ ${port.name}`, 'f-open-' + index);
-      const mode = dropdown([['access', 'Access'], ['trunk', 'Trunk']], port.mode, `โหมดของ ${port.name}`);
-      const vlan = textInput(port.vlan, `VLAN ของ ${port.name}`, { id: 'f-vlan-' + index, type: 'number', min: 1, max: 4094 });
-      const native = textInput(port.native, `Native VLAN ของ ${port.name}`, { id: 'f-native-' + index, type: 'number', min: 1, max: 4094 });
-      const allowed = textInput(port.allowed, `VLAN ที่ผ่าน ${port.name}`, { id: 'f-allowed-' + index, placeholder: 'ทุก VLAN' });
-      const desc = textInput(port.desc, `คำอธิบายของ ${port.name}`, { id: 'f-desc-' + index, maxLength: NL.PORT_TEXT });
-      mode.id = 'f-mode-' + index;
-      const sync = () => {
-        vlan.disabled = mode.value === 'trunk';
-        native.disabled = mode.value !== 'trunk';
-        allowed.disabled = mode.value !== 'trunk';
-      };
-      mode.addEventListener('change', sync);
-      sync();
-      inputs.push({ open, mode, vlan, native, allowed, desc });
-      const closed = net.isClosed(port);
-      const role = closed ? el('span', { className: 'tag warn', textContent: port.off ? 'ปิด' : 'ผิดกฎ' })
-        : port.stp ? el('span', { className: port.stp === 'blocked' ? 'tag warn' : 'tag', textContent: roles[port.stp] }) : '-';
-      return [portCell(dev, index), open, mode, vlan, native, allowed, desc, role];
+
+    /* หน้าตู้: สร้างปุ่มครั้งเดียวแล้ววาดทับใน paint() โฟกัสจึงไม่หลุด */
+    const jacks = dev.ports.map((port, i) => {
+      const jack = el('button', { type: 'button', className: 'jack', id: 'jack-' + i });
+      jack.addEventListener('click', (e) => {
+        if (openDevice.many || e.ctrlKey || e.metaKey || e.shiftKey) {
+          if (!selected.delete(i)) selected.add(i);
+        } else {
+          selected.clear();
+          selected.add(i);
+        }
+        error.textContent = '';
+        drawEditor();
+        paint();
+        if (menuPhone.matches && !openDevice.many) editor.scrollIntoView({ block: 'nearest' });
+      });
+      return jack;
     });
-    form.append(el('div', { className: 'port-table' }, [wideTable(['พอร์ต', 'เปิด', 'โหมด', 'VLAN', 'Native', 'VLAN ที่ผ่าน', 'คำอธิบาย', 'สถานะ'], rows)]));
-    form.append(...portIssues(dev));
+    const face = el('div', { className: 'switch-face' + (jacks.length > 8 ? ' many' : '') }, jacks);
+    face.setAttribute('role', 'group');
+    face.setAttribute('aria-label', 'พอร์ตของ Switch');
+    const heading = el('div', { className: 'switch-row port-heading' });
+    const editor = el('div', { className: 'port-editor' });
     const error = alertLine();
-    form.append(error, el('button', { type: 'submit', className: 'primary', textContent: 'บันทึก' }));
-    form.append(el('p', { className: 'muted dialog-foot', textContent: 'Access ใช้กับเครื่องทั่วไป ส่วน Trunk ส่งหลาย VLAN ในสายเดียว จำกัดได้ที่ “VLAN ที่ผ่าน” เช่น 10,20,30-32 ส่วน Native คือ VLAN ที่วิ่งบน Trunk โดยไม่ติด Tag ต้องตรงกันทั้งสองฝั่ง' }));
+    const count = el('span');
+    count.setAttribute('role', 'status');
+    const undo = el('button', { type: 'button', textContent: 'คืนค่าเดิม' });
+    const save = el('button', { type: 'submit', className: 'primary', textContent: 'บันทึก' });
+    let chips = null;
+
+    const pressed = (button, on) => button.setAttribute('aria-pressed', String(on));
+    const jobOf = (now) => (now.off ? 'ปิด' : now.mode === 'trunk' ? 'Trunk' : `VLAN ${now.vlan}`);
+
+    function paint() {
+      jacks.forEach((jack, i) => {
+        const port = dev.ports[i];
+        const now = portNow(i);
+        const peer = peerName(i);
+        const tripped = Boolean(port.guard && port.guard.tripped);
+        const closed = now.off || tripped;
+        const lamp = !peer ? '' : closed || port.stp === 'blocked' || net.portIssue(dev, i) ? 'warn' : 'ok';
+        const art = el('span', { className: 'jack-art' });
+        art.innerHTML = `<svg viewBox="0 0 46 36" aria-hidden="true">${JACK.hole}${closed ? JACK.off : now.mode === 'trunk' ? JACK.trunk : peer ? JACK.access : ''}${lamp ? `<circle class="led ${lamp}" cx="40" cy="6" r="4.5"/>` : ''}</svg>`;
+        jack.style.setProperty('--port', now.off ? 'var(--ink-soft)' : now.mode === 'trunk' ? 'var(--ink)' : vlanTone(now.vlan));
+        jack.classList.toggle('edited', Boolean(edits.ports[i]));
+        jack.replaceChildren(el('strong', { textContent: port.name }), art, el('small', { textContent: tripped && !now.off ? 'ผิดกฎ' : jobOf(now) }), el('small', { textContent: peer || 'ว่าง' }));
+        jack.title = `${port.name} ${jobOf(now)}${peer ? ' ต่อกับ ' + peer : ' ยังไม่ได้ต่อสาย'}${edits.ports[i] ? ' (แก้แล้ว ยังไม่บันทึก)' : ''}`;
+        pressed(jack, selected.has(i));
+      });
+      if (chips) chips();
+      const ports = Object.keys(edits.ports).length;
+      const whole = Object.keys(edits.sw).length;
+      count.textContent = ports ? `แก้ไว้ ${ports} พอร์ต${whole ? ' และค่าของ Switch' : ''} ยังไม่ได้บันทึก` : whole ? 'แก้ค่าของ Switch ไว้ ยังไม่ได้บันทึก' : 'ไม่มีค่าที่รอบันทึก';
+      count.classList.toggle('muted', !ports && !whole);
+      undo.disabled = !ports && !whole;
+      save.disabled = undo.disabled;
+    }
+
+    /** หัวข้อและช่องแก้ของพอร์ตที่เลือก แสดงเฉพาะช่องที่ใช้กับโหมดนั้น */
+    function drawEditor() {
+      const list = picked();
+      const many = el('button', { type: 'button', id: 'f-many', textContent: 'เลือกหลายพอร์ต' });
+      pressed(many, Boolean(openDevice.many));
+      many.addEventListener('click', () => {
+        openDevice.many = !openDevice.many;
+        if (!openDevice.many) {
+          selected.clear();
+          selected.add(list[0] ?? 0);
+        }
+        drawEditor();
+        paint();
+        $('f-many').focus();
+      });
+      const all = el('button', { type: 'button', id: 'f-all', textContent: 'เลือกทั้งหมด' });
+      all.addEventListener('click', () => {
+        dev.ports.forEach((p, i) => selected.add(i));
+        drawEditor();
+        paint();
+        $('f-many').focus(); // ปุ่มเลือกทั้งหมดหายไปเมื่อเลือกครบแล้ว
+      });
+      const names = list.map((i) => dev.ports[i].name);
+      heading.replaceChildren(el('h4', { textContent: !list.length ? 'กดพอร์ตที่ต้องการแก้' : names.length > 6 ? `${names.length} พอร์ต` : names.join(', ') }));
+      if (list.length === 1) {
+        const port = dev.ports[list[0]];
+        const peer = net.peer(dev.id, list[0]);
+        heading.append(el('span', { className: 'muted', textContent: peer ? `ต่อกับ ${peer.dev.name} (${peer.dev.ports[peer.port].name})` : 'ยังไม่ได้ต่อสาย', title: 'MAC ' + port.mac }));
+        if (net.isClosed(port)) heading.append(el('span', { className: 'tag warn', textContent: port.off ? 'ปิด' : 'ผิดกฎ' }));
+        else if (port.stp) heading.append(el('span', { className: port.stp === 'blocked' ? 'tag warn' : 'tag', textContent: roles[port.stp] }));
+      }
+      heading.append(el('span', { className: 'heading-actions' }, [...(openDevice.many && list.length < dev.ports.length ? [all] : []), many]));
+
+      chips = null;
+      editor.replaceChildren();
+      editor.hidden = !list.length;
+      if (!list.length) return;
+      const mode = same('mode');
+      const modeButton = (value, title, about) => {
+        const button = el('button', { type: 'button', id: 'f-mode-' + value }, [el('strong', { textContent: title }), el('small', { textContent: about })]);
+        pressed(button, mode === value);
+        button.addEventListener('click', () => {
+          const secured = value === 'trunk' ? picked().filter((i) => dev.ports[i].secure.on).map((i) => dev.ports[i].name) : [];
+          if (secured.length) {
+            error.textContent = `${secured.join(', ')}: ปิด Port Security ก่อน จึงจะเปลี่ยนเป็น Trunk ได้`;
+            return;
+          }
+          editPorts('mode', value);
+          drawEditor();
+          paint();
+          $('f-mode-' + value).focus();
+        });
+        return button;
+      };
+      const modes = el('div', { className: 'mode-pick' }, [modeButton('access', 'Access', 'ต่อเครื่องทั่วไป อยู่ VLAN เดียว'), modeButton('trunk', 'Trunk', 'ต่อ Switch หรือ Router ส่งหลาย VLAN')]);
+      modes.setAttribute('role', 'group');
+      modes.setAttribute('aria-label', 'โหมดของพอร์ต');
+      const labelled = (label, node) => el('label', { className: 'port-field' }, [el('span', { textContent: label }), node]);
+      const mixed = (key, hint) => (same(key) === undefined ? 'แต่ละพอร์ตไม่เหมือนกัน' : hint);
+      const typed = (key, id, label, hint, extra, read) => {
+        const input = textInput(same(key) ?? '', label, { id, placeholder: mixed(key, hint), ...extra });
+        input.addEventListener('input', () => editPorts(key, read(input.value.trim())));
+        return labelled(label, input);
+      };
+      editor.append(modes);
+      if (mode === 'access') {
+        const other = textInput('', 'VLAN เลขอื่น', { id: 'f-vlan', type: 'number', min: 1, max: 4094, placeholder: 'เลขอื่น' });
+        other.addEventListener('input', () => {
+          if (!other.value) return;
+          if (valid(Number(other.value))) editPorts('vlan', Number(other.value));
+          else error.textContent = 'VLAN ต้องเป็นเลข 1 ถึง 4094';
+        });
+        const row = el('div', { className: 'vlan-pick' }, [other]);
+        chips = () => {
+          const old = new Map([...row.querySelectorAll('button')].map((b) => [Number(b.dataset.vlan), b]));
+          for (const vlan of vlanList()) {
+            let button = old.get(vlan);
+            if (!button) {
+              button = el('button', { type: 'button' }, [el('i'), `VLAN ${vlan}${nameOf(vlan) ? ' ' + nameOf(vlan) : ''}`]);
+              button.dataset.vlan = vlan;
+              button.addEventListener('click', () => {
+                other.value = '';
+                editPorts('vlan', vlan);
+              });
+            }
+            old.delete(vlan);
+            button.style.setProperty('--port', vlanTone(vlan));
+            pressed(button, same('vlan') === vlan);
+            const next = [...row.querySelectorAll('button')].find((b) => Number(b.dataset.vlan) > vlan) || other;
+            if (button.nextSibling !== next) row.insertBefore(button, next);
+          }
+          for (const button of old.values()) button.remove();
+        };
+        const box = el('div', { className: 'port-field' }, [el('span', { textContent: 'อยู่ VLAN ไหน' }), row]);
+        box.setAttribute('role', 'group');
+        box.setAttribute('aria-label', 'VLAN ของพอร์ต');
+        editor.append(box);
+      } else if (mode === 'trunk') {
+        editor.append(el('div', { className: 'trunk-fields' }, [
+          typed('allowed', 'f-allowed', 'VLAN ที่ผ่านได้', 'ว่าง = ทุก VLAN เช่น 10,20,30-32', {}, (v) => v),
+          typed('native', 'f-native', 'Native VLAN (ไม่ติด Tag ต้องตรงกันสองฝั่ง)', '1', { type: 'number', min: 1, max: 4094 }, Number),
+        ]));
+      } else editor.append(el('p', { className: 'muted', textContent: 'พอร์ตที่เลือกมีทั้ง Access และ Trunk เลือกโหมดก่อนจึงจะตั้ง VLAN พร้อมกันได้' }));
+      editor.append(typed('desc', 'f-desc', 'คำอธิบาย', 'เช่น โต๊ะหน้า', { maxLength: NL.PORT_TEXT }, (v) => v));
+      const off = same('off');
+      const open = checkbox(off === false, 'เปิดใช้พอร์ต', 'f-open');
+      open.indeterminate = off === undefined;
+      open.addEventListener('change', () => editPorts('off', !open.checked));
+      editor.append(el('div', { className: 'port-field' }, [el('span', { textContent: 'การใช้งาน' }), el('label', { className: 'choice-inline' }, [open, ' เปิดใช้พอร์ต'])]));
+    }
+
+    undo.addEventListener('click', () => {
+      switchEdits.delete(dev.id);
+      renderDeviceDialog();
+      $('f-name').focus();
+    });
+    form.append(face, ...portIssues(dev), heading, editor, error, el('div', { className: 'save-bar' }, [count, undo, save]));
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      const newName = name.value.trim();
-      if (!newName) {
+      if (save.disabled) return;
+      if (edits.sw.name === '') {
         error.textContent = 'กรุณาใส่ชื่ออุปกรณ์';
+        name.focus();
         return;
       }
-      const values = [];
-      for (const [i, x] of inputs.entries()) {
+      const patches = [];
+      for (const key of Object.keys(edits.ports)) {
+        const i = Number(key);
         const port = dev.ports[i];
-        const value = { off: !x.open.checked, mode: x.mode.value, vlan: Number(x.vlan.value), native: Number(x.native.value), desc: x.desc.value.trim() };
-        const valid = (v) => Number.isInteger(v) && v >= 1 && v <= 4094;
-        const list = x.allowed.value.trim();
+        const now = portNow(i);
+        const list = now.allowed.trim();
         const vlans = !list || list.toLowerCase() === 'all' ? [] : NL.parseVlans(list);
         let problem = '';
-        if (!valid(value.vlan)) problem = 'VLAN ต้องเป็นเลข 1 ถึง 4094';
-        else if (!valid(value.native)) problem = 'Native VLAN ต้องเป็นเลข 1 ถึง 4094';
+        if (!valid(now.vlan)) problem = 'VLAN ต้องเป็นเลข 1 ถึง 4094';
+        else if (!valid(now.native)) problem = 'Native VLAN ต้องเป็นเลข 1 ถึง 4094';
         else if (!vlans) problem = 'VLAN ที่ผ่านต้องเขียนแบบ 10,20,30-32 หรือเว้นว่างเพื่อให้ผ่านทุก VLAN';
-        else if (value.mode === 'trunk' && port.secure.on) problem = 'ปิด Port Security ก่อน จึงจะเปลี่ยนเป็น Trunk ได้';
+        else if (now.mode === 'trunk' && port.secure.on) problem = 'ปิด Port Security ก่อน จึงจะเปลี่ยนเป็น Trunk ได้';
         if (problem) {
+          if (!selected.has(i)) {
+            openDevice.many = false;
+            selected.clear();
+            selected.add(i);
+            drawEditor();
+            paint();
+          }
           error.textContent = `${port.name}: ${problem}`;
           return;
         }
-        values.push({ ...value, allowed: NL.formatVlans(vlans) });
+        const patch = { ...edits.ports[i] };
+        if ('allowed' in patch) patch.allowed = NL.formatVlans(vlans);
+        patches.push([port, patch]);
       }
-      dev.ports.forEach((port, i) => Object.assign(port, values[i]));
-      savePorts(dev, { name: newName, stp: stp.checked, priority: Number(priority.value) });
-      deviceDialog.close();
-      toast(`บันทึกค่า ${newName} แล้ว`, 'ok');
+      for (const [port, patch] of patches) Object.assign(port, patch);
+      const patch = { ...edits.sw };
+      switchEdits.delete(dev.id);
+      if (patches.length) savePorts(dev, patch);
+      else net.updateDevice(dev.id, patch);
+      renderDeviceDialog(); // ยังเปิดไว้ จะได้ตั้งพอร์ตอื่นต่อ
+      toast(`บันทึกค่า ${dev.name} แล้ว`, 'ok');
     });
+    drawEditor();
+    paint();
     body.append(form);
   }
 
@@ -2298,7 +2553,7 @@
       renderDeviceDialog();
       return '';
     });
-    body.append(form, error, el('p', { className: 'muted dialog-foot', textContent: 'ชื่อช่วยให้จำได้ว่า VLAN ไหนเป็นของใคร ส่วนการแยกวงใช้เลข VLAN ของแต่ละพอร์ตในแท็บตั้งค่า' }));
+    body.append(form, error, el('p', { className: 'muted dialog-foot', textContent: 'ชื่อช่วยให้จำได้ว่า VLAN ไหนเป็นของใคร ส่วนการแยกวงใช้เลข VLAN ของแต่ละพอร์ตในแท็บพอร์ต' }));
   }
 
   /* ---------- Switch: Port Security ---------- */
@@ -4682,6 +4937,7 @@
     sim.reset(false);
     clearTrace();
     terminals.clear();
+    switchEdits.clear();
     state.selected = null;
     state.picked.clear();
     history.before = { lesson: lessonState.current, labName: state.labName };
@@ -5160,7 +5416,7 @@
     { title: 'TCP ส่งซ้ำเมื่อข้อมูลหาย', about: 'สายฝั่ง Server ทิ้งข้อมูล 25% เทียบ TCP ที่ส่งซ้ำเอง กับ Ping ที่ไม่ส่งซ้ำ', make: demoResend, tip: 'พิมพ์ curl http://192.168.1.10 ที่ PC0 หลายครั้ง แล้วเทียบกับ ping 192.168.1.10 -n 10' },
     { title: 'เว็บและ ACL ผ่าน IPv6', about: 'Router1 ห้าม Ping ไปหา Server แต่ยังเปิดเว็บได้', make: demoWeb6, tip: 'ลองพิมพ์ curl http://[2001:db8:3::10] แล้วเทียบกับ ping 2001:db8:3::10 ที่ PC0' },
     { title: 'EtherChannel', about: 'รวม 3 สายระหว่าง Switch เป็นเส้นเดียว ใช้ได้ทุกสายโดย STP ไม่ปิด', make: demoChannel, tip: 'ลบสายระหว่าง Switch ทีละเส้น แล้ว Ping จาก PC0 ไป PC2 จะยังถึงจนเหลือสายสุดท้าย' },
-    { title: 'Switch Layer 3', about: 'VLAN คุยข้ามกันผ่าน Switch ตัวเดียวโดยไม่ใช้ Router', make: demoLayer3, tip: 'ลองพิมพ์ tracert 192.168.20.1 ที่ Sales1 แล้วดูแท็บ Layer 3 ของ CoreSwitch' },
+    { title: 'Switch Layer 3', about: 'VLAN คุยข้ามกันผ่าน Switch ตัวเดียวโดยไม่ใช้ Router', make: demoLayer3, tip: 'ลองพิมพ์ tracert 192.168.20.1 ที่ Sales1 แล้วดูแท็บเพิ่มเติม เลือก Layer 3 ของ CoreSwitch' },
     { title: 'running-config และ startup-config', about: 'BranchB ถูกแก้ค่าโดยไม่ได้บันทึก รีบูตแล้วกลับมาใช้ได้', make: demoConfig, tip: 'PC0 Ping ไป PC1 ไม่ได้ เปิดแท็บ Config ของ BranchB เลือก “เทียบสองชุด” แล้วลองรีบูต' },
     { title: 'OSPF หลาย Area', about: 'แบ่งเครือข่ายเป็น 3 Area โดยต่อผ่าน Area 0', make: demoAreas, tip: 'เปิดแท็บตาราง Routing ของ BranchA ดูเส้นทาง “ข้าม Area” แล้วลองเปลี่ยน Area ของ lan2' },
     { title: 'Gateway สำรอง', about: 'Router สองตัวใช้ IP ร่วมกัน ตัวหนึ่งล่มอีกตัวทำงานแทน', make: demoStandby, tip: 'Ping จาก PC0 ไป Server0 แล้วลบ GatewayA ทิ้งและ Ping อีกครั้ง กด Ctrl+Z เพื่อเอากลับมา' },
@@ -5169,7 +5425,7 @@
     { title: 'NAT แบบ Static และ Pool', about: 'เว็บของบริษัทมี IP ภายนอกเป็นของตัวเอง ส่วน PC ใช้ IP จาก Pool', make: demoNatPool, tip: 'พิมพ์ curl http://203.0.113.10 ที่ Visitor แล้ว Ping จาก PC0 ไป Visitor และดูแท็บ NAT' },
     { title: 'Firewall แบบ Zone', about: 'แยกภายใน ภายนอก และ DMZ คนนอกเปิดเว็บได้ แต่เข้าเครื่องภายในไม่ได้', make: demoZones, tip: 'พิมพ์ curl http://172.16.1.10 ที่ Visitor แล้วเทียบกับ ping 172.16.1.10 และ ping 192.168.1.1' },
     { title: 'VPN ระหว่างสาขา', about: 'สองสาขาคุยกันผ่านอินเทอร์เน็ตในอุโมงค์เข้ารหัส', make: demoVpn, tip: 'Ping จาก PC0 ไป BranchServer แล้วดูว่า Internet เห็นแต่แพ็กเก็ต ESP' },
-    { title: 'กัน DHCP และ ARP ปลอม', about: 'Switch ทิ้งคำตอบจาก DHCP ปลอม และ ARP ที่แอบอ้าง IP คนอื่น', make: demoGuard, tip: 'รอ PC ได้ IP แล้วพิมพ์ arpspoof 192.168.1.100 192.168.1.10 ที่ PC1 จากนั้นดูแท็บ กัน DHCP/ARP ปลอม ของ Switch0' },
+    { title: 'กัน DHCP และ ARP ปลอม', about: 'Switch ทิ้งคำตอบจาก DHCP ปลอม และ ARP ที่แอบอ้าง IP คนอื่น', make: demoGuard, tip: 'รอ PC ได้ IP แล้วพิมพ์ arpspoof 192.168.1.100 192.168.1.10 ที่ PC1 จากนั้นดูแท็บความปลอดภัย เลือก กัน DHCP/ARP ปลอม ของ Switch0' },
     { title: 'IPv6 หลาย VLAN', about: 'DHCPv6 ผ่าน Relay, DNS ผ่าน IPv6, Sub-interface และ OSPFv3 ในแล็บเดียว', make: demoCampus6, tip: 'รอเครื่องได้ที่อยู่ แล้วพิมพ์ curl http://web.lab ที่ Sales' },
   ];
 
@@ -5855,6 +6111,7 @@
     for (const id of removed.devices) {
       sim.forgetDevice(id);
       terminals.delete(id);
+      switchEdits.delete(id);
     }
     for (const id of removed.links) sim.forgetLink(id);
     if (state.drag && state.drag.kind === 'device') {
