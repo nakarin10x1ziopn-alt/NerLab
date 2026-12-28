@@ -42,6 +42,7 @@
   --tls: #ffc194;
   --ipv6: #b3c6ff;
   --vpn: #e58fc4;
+  --manage: #d9b36c;
   --routing: #b2e898;
   --wifi: #d3bfff;
   --wifi-soft: rgba(190, 160, 255, .12);
@@ -116,6 +117,7 @@
   --tls: #a8431a;
   --ipv6: #4557b8;
   --vpn: #96337a;
+  --manage: #7a5200;
   --routing: #38721a;
   --wifi: #6a3fd0;
   --wifi-soft: rgba(106, 63, 208, .09);
@@ -265,6 +267,7 @@ h2, h3, p { margin: 0; }
 .packet.tls rect { fill: var(--tls); }
 .packet.ndp rect, .packet.icmpv6 rect, .packet.dhcpv6 rect { fill: var(--ipv6); }
 .packet.esp rect { fill: var(--vpn); }
+.packet.ssh rect, .packet.telnet rect, .packet.syslog rect, .packet.ntp rect, .packet.snmp rect, .packet.radius rect, .packet.tacacs rect, .packet.tftp rect { fill: var(--manage); }
 .packet.rip rect, .packet.ospf rect, .packet.bgp rect, .packet.cdp rect, .packet.lldp rect { fill: var(--routing); }
 .badge circle { stroke: var(--packet-line); stroke-width: 2; }
 .badge path { fill: none; stroke: var(--packet-line); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
@@ -332,6 +335,7 @@ h2, h3, p { margin: 0; }
 .filters i.tls { background: var(--tls); }
 .filters i.ipv6 { background: var(--ipv6); }
 .filters i.vpn { background: var(--vpn); }
+.filters i.manage { background: var(--manage); }
 .filters i.routing { background: var(--routing); }
 
 .event-scroll { flex: 1; min-height: 60px; overflow-y: auto; }
@@ -349,6 +353,7 @@ h2, h3, p { margin: 0; }
 .k-tls { color: var(--tls); font-weight: 600; }
 .k-ndp, .k-icmpv6, .k-dhcpv6 { color: var(--ipv6); font-weight: 600; }
 .k-esp { color: var(--vpn); font-weight: 600; }
+.k-ssh, .k-telnet, .k-syslog, .k-ntp, .k-snmp, .k-radius, .k-tacacs, .k-tftp { color: var(--manage); font-weight: 600; }
 .guard-row input:not([type=checkbox]) { width: 8.5rem; padding: 6px 8px; border: 1px solid var(--field-line); border-radius: var(--r); background: var(--field); font-family: var(--mono); }
 .guard-row { flex-wrap: wrap; }
 .zone-list { margin: 0.5rem 0; flex-wrap: wrap; }
@@ -978,3 +983,8 @@ svg.line-icon, .icon-button svg, .tool svg, .side-fold svg, .events-fold svg { f
   .switch-face { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; padding: 6px; }
   .port-editor { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ---------- ไฟล์ใน Server ---------- */
+.mg-file { margin: 6px 0; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+.mg-file summary { cursor: pointer; }
+.mg-file pre { max-height: 220px; overflow: auto; margin: 8px 0; font-size: 0.85rem; white-space: pre-wrap; }

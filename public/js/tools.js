@@ -57,7 +57,7 @@
     if (arrived) return { reached: true, chain: chainOf(arrived) };
     const isL3 = ({ ev }) => {
       const dev = net.devices.get(ev.toId);
-      return Boolean(dev && (NL.isHost(dev) || NL.isRouter(dev)));
+      return Boolean(dev && (NL.isHost(dev) || NL.hasStack(dev)));
     };
     const last = real.filter(isL3).pop();
     const after = last ? real.filter((step) => step !== last && chainOf(step).includes(last.ev)) : real;
@@ -77,7 +77,7 @@
   function stopText(net, ev, target) {
     if (ev.action === 'drop' || ev.action === 'lost') return ev.note;
     const dev = net.devices.get(ev.toId);
-    const route = dev && NL.isRouter(dev) && !target.includes(':') ? net.routeTo(dev, target) : null;
+    const route = dev && NL.hasStack(dev) && !target.includes(':') ? net.routeTo(dev, target) : null;
     return `ส่งต่อแล้วไม่มีเครื่องถัดไปรับ${route ? ` (ถามหา ${route.nextHop} แล้วไม่มีใครตอบ)` : ''} ตรวจสาย, VLAN และ IP ของเครื่องถัดไป`;
   }
 
@@ -133,7 +133,7 @@
     const list = [];
     for (const dev of net.devices.values()) {
       if (NL.isHost(dev)) list.push({ key: dev.id + '|', dev, iface: null, ip: dev.ip, mask: dev.mask, port: 0, tag: dev.voiceVlan || 0, up: net.isUp(dev.ports[0]) });
-      else if (NL.isRouter(dev)) for (const x of net.ifaces(dev)) list.push({ key: `${dev.id}|${x.key}`, dev, iface: x, ip: x.ip, mask: x.mask, port: x.port, tag: x.vlan, up: Boolean(x.link) });
+      else if (NL.hasStack(dev)) for (const x of net.ifaces(dev)) list.push({ key: `${dev.id}|${x.key}`, dev, iface: x, ip: x.ip, mask: x.mask, port: x.port, tag: x.vlan, up: Boolean(x.link) });
     }
     return list;
   }
@@ -172,7 +172,7 @@
           const port = at.ports[peer.port];
           const vlan = NL.vlanIn(port, from.tag);
           if (!vlan || net.stpBlocks(port, vlan)) continue;
-          if (at.layer3) join(`${at.id}|v.${vlan}`);
+          if (NL.hasStack(at)) join(`${at.id}|v.${vlan}`);
           spread(at, vlan, peer.port);
         } else at.ports.forEach((p, index) => {
           if (p.link && index !== peer.port) queue.push({ dev: at, port: index, tag: from.tag });
@@ -512,7 +512,7 @@
         const six = (dev.v6now && dev.v6now.addr) || '';
         const source = dev.dhcp ? (isApipa(dev.ip) ? 'ชั่วคราว (APIPA)' : 'DHCP') : dev.ip ? 'ตั้งเอง' : '';
         rows.push({ id: dev.id, ip: dev.ip, cells: [dev.name, kind, dev.ports[0].name, dev.ip, dev.ip ? dev.mask : '', dev.gateway, dev.dns, source, six, dev.ports[0].mac] });
-      } else if (NL.isRouter(dev)) {
+      } else if (NL.hasStack(dev)) {
         for (const x of net.ifaces(dev)) {
           if (!x.ip && !x.ip6) continue;
           rows.push({ id: dev.id, ip: x.ip, cells: [dev.name, kind, x.name, x.ip, x.ip ? x.mask : '', '', '', x.standby && x.standby.ip ? `ตั้งเอง, IP ร่วม ${x.standby.ip}` : 'ตั้งเอง', x.ip6 ? `${x.ip6}/${x.prefix6}` : '', x.mac] });

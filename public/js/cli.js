@@ -24,7 +24,7 @@
   const wild = (mask) => NL.ipToStr(~NL.parseIp(mask) >>> 0);
   const side4 = (ip, mask) => (mask === '0.0.0.0' ? 'any' : mask === '255.255.255.255' ? `host ${ip}` : `${ip} ${wild(mask)}`);
   const side6 = (ip, prefix) => (prefix === 0 ? 'any' : prefix === 128 ? `host ${ip}` : `${ip}/${prefix}`);
-  const SERVICES = { esp: ['esp', 0], http: ['tcp', 80], https: ['tcp', 443], dns: ['udp', 53], dhcp: ['udp', 67] };
+  const SERVICES = { esp: ['esp', 0], http: ['tcp', 80], https: ['tcp', 443], dns: ['udp', 53], dhcp: ['udp', 67], ssh: ['tcp', 22], telnet: ['tcp', 23], tacacs: ['tcp', 49], snmp: ['udp', 161], syslog: ['udp', 514], ntp: ['udp', 123], tftp: ['udp', 69], radius: ['udp', 1812] };
 
   /** กฎ ACL หนึ่งข้อในรูปคำสั่ง */
   function ruleLine(dev, rule, six) {
@@ -109,6 +109,7 @@
     if (!isSwitch && dev.bgp.as) {
       parts.push([`router bgp ${dev.bgp.as}`, ...dev.bgp.peers.map((x) => ` neighbor ${x.ip} remote-as ${x.as}`), ...dev.bgp.networks.map((x) => ` network ${x.dest} mask ${x.mask}`)]);
     }
+    parts.push(...NL.Mgmt.cliParts(dev));
     if (dev.routes.length) parts.push(dev.routes.map((x) => `ip route ${x.dest} ${x.mask} ${x.via}${x.distance ? ` ${x.distance}` : ''}`));
     if (!isSwitch) {
       if (dev.routing6) parts.push(['ipv6 router ospf 1']);
@@ -451,8 +452,8 @@
       const value = words.shift() === 'eq' ? words.shift() : '';
       const typed = names[value] || Number(value);
       const port = six && typed === 547 ? 67 : typed; // DHCPv6 ใช้พอร์ต 547 แทน 67
-      const found = Object.entries(SERVICES).find(([name, [type, n]]) => type === kind && n === port && !(six && typed === 67));
-      proto = found ? found[0] : fail(six ? 'IPv6 กรองได้เฉพาะ tcp eq 80, tcp eq 443, udp eq 53 และ udp eq 547' : 'กรองได้เฉพาะ tcp eq 80, tcp eq 443, udp eq 53 และ udp eq 67');
+      const found = Object.entries(SERVICES).find(([name, [type, n]]) => type === kind && n === port && !(six && (typed === 67 || !NL.V6.ACL6_KINDS.includes(name))));
+      proto = found ? found[0] : fail(six ? 'IPv6 กรองได้เฉพาะ tcp eq 80, tcp eq 443, udp eq 53 และ udp eq 547' : 'กรองได้เฉพาะ tcp eq 22, 23, 49, 80, 443 และ udp eq 53, 67, 69, 123, 161, 514, 1812');
     }
     let port = -1;
     let vlan = 0;
@@ -499,7 +500,26 @@
   const IFACES = 'sport svi rport rsub';
   const BOTH = 'exec priv';
 
+  /** ถามต่อในหน้าคำสั่ง  secret = ไม่แสดงสิ่งที่พิมพ์ */
+  const question = (cx, text, answer, secret) => {
+    cx.session.ask = { text, answer, secret: Boolean(secret) };
+  };
+  function askEnable(cx, left) {
+    question(cx, 'Password: ', (next, typed) => {
+      if (typed === next.dev.mgmt.secret) {
+        next.session.mode = 'priv';
+        return;
+      }
+      if (left > 1) askEnable(next, left - 1);
+      else next.print('% Bad secrets');
+    }, true);
+  }
   on('exec', 'enable', 'เข้าโหมดจัดการเครื่อง', (cx) => {
+    if (cx.dev.mgmt.secret) {
+      askEnable(cx, 3);
+      return;
+    }
+    if (cx.session.via) fail('% No password set เข้าจากเครื่องอื่นต้องตั้ง enable secret ไว้ก่อน หรือใช้ผู้ใช้ระดับ 15');
     cx.session.mode = 'priv';
   });
   on('priv', 'enable', 'เข้าโหมดจัดการเครื่อง (อยู่แล้ว)', () => {});
@@ -1041,8 +1061,132 @@
   for (const mode of NL.CHANNEL_MODES) on('sport', `channel-group <กลุ่ม> mode ${mode}`, `รวมสายเป็น EtherChannel แบบ ${mode}`, setPort('channel', (p) => p['กลุ่ม'], mode));
   on('sport', 'no channel-group', 'ออกจาก EtherChannel', setPort('channel', 'off'));
 
+  /* ---------- ดูแลเครื่อง: ผู้ใช้ SSH AAA Syslog NTP SNMP ---------- */
+  /** values = ค่าคงที่ หรือฟังก์ชันที่อ่านจากคำสั่ง */
+  const manage = (key, values, remove) => (cx, p) => {
+    const words = (typeof values === 'function' ? values(p) : values || []).filter((x) => x !== undefined);
+    try {
+      NL.Mgmt.edit(cx.net, cx.dev, key, words, remove);
+    } catch (err) {
+      fail(err.message);
+    }
+  };
+  on(CONFIG, 'enable secret <รหัส>', 'รหัสของคำสั่ง enable', manage('secret', (p) => [p['รหัส']]));
+  on(CONFIG, 'no enable secret', 'เลิกใช้รหัส enable', manage('secret', [], true));
+  on(CONFIG, 'username <ชื่อผู้ใช้> privilege <ระดับ> secret <รหัส>', 'เพิ่มผู้ใช้ ระดับ 1 = ดู, 15 = ตั้งค่าได้', manage('user', (p) => [p['ชื่อผู้ใช้'], p['ระดับ'], p['รหัส']]));
+  on(CONFIG, 'username <ชื่อผู้ใช้> secret <รหัส>', 'เพิ่มผู้ใช้ระดับ 1', manage('user', (p) => [p['ชื่อผู้ใช้'], '1', p['รหัส']]));
+  on(CONFIG, 'no username <ชื่อผู้ใช้>', 'ลบผู้ใช้', manage('user', (p) => [p['ชื่อผู้ใช้']], true));
+  on(CONFIG, 'ip domain-name <โดเมน>', 'ชื่อโดเมน ต้องมีก่อนสร้างกุญแจ SSH', manage('domain', (p) => [p['โดเมน']]));
+  on(CONFIG, 'no ip domain-name', 'ลบชื่อโดเมน', manage('domain', [], true));
+  on(CONFIG, 'crypto key generate rsa', 'สร้างกุญแจของ SSH', manage('key'));
+  on(CONFIG, 'crypto key zeroize rsa', 'ลบกุญแจของ SSH', manage('key', [], true));
+  on(CONFIG, 'ip default-gateway <ip>', 'ทางออกของ Switch ที่ไม่ได้เปิด Layer 3', manage('gateway', (p) => [p.ip]), 'switch');
+  on(CONFIG, 'no ip default-gateway', 'ลบ Default Gateway', manage('gateway', [], true), 'switch');
+  on(CONFIG, 'line vty <แรก> <สุดท้าย>', 'การเข้าจากเครื่องอื่นด้วย SSH และ Telnet', (cx, p) => {
+    if (number(p['แรก'], 0, 15, 'สาย vty') > number(p['สุดท้าย'], 0, 15, 'สาย vty')) fail('สายสุดท้ายต้องไม่น้อยกว่าสายแรก');
+    Object.assign(cx.session, { mode: 'vty', targets: [] }); // ใช้ค่าเดียวกันทุกสาย
+  });
+  for (const [word, help] of [['ssh', 'เข้าได้เฉพาะ SSH'], ['telnet', 'เข้าได้เฉพาะ Telnet (ไม่เข้ารหัส)'], ['all', 'เข้าได้ทั้ง SSH และ Telnet'], ['none', 'ไม่ให้เข้าจากเครื่องอื่น']]) {
+    on('vty', `transport input ${word}`, help, manage('transport', [word]));
+  }
+  on('vty', 'login', 'ถามเฉพาะรหัสของสาย (ตั้งด้วย password)', manage('login', ['password']));
+  on('vty', 'login local', 'ถามชื่อและรหัสจาก username ในเครื่อง', manage('login', ['local']));
+  on('vty', 'login authentication default', 'ถาม AAA Server ตามที่ตั้งไว้', manage('login', ['aaa']));
+  on('vty', 'password <รหัส>', 'รหัสของสาย ใช้กับ login', manage('password', (p) => [p['รหัส']]));
+  on('vty', 'no password', 'ลบรหัสของสาย', manage('password', [], true));
+  for (const [word, proto, name] of [['radius', 'radius', 'RADIUS'], ['tacacs+', 'tacacs', 'TACACS+']]) {
+    on(CONFIG, `aaa authentication login default group ${word}`, `ถาม ${name} อย่างเดียว ถ้า Server ไม่ตอบจะเข้าไม่ได้`, manage('aaa', [proto, 'only']));
+    on(CONFIG, `aaa authentication login default group ${word} local`, `ถาม ${name} ก่อน ถ้า Server ไม่ตอบใช้ผู้ใช้ในเครื่อง`, manage('aaa', [proto, 'local']));
+    const server = `${proto}-server`;
+    const both = (key) => (cx, p) => {
+      if (cx.dev.mgmt.aaa.proto !== proto) manage('aaa', [proto])(cx, p);
+      manage(key, (q) => [q.ip || q['กุญแจ']])(cx, p);
+    };
+    on(CONFIG, `${server} host <ip>`, `IP ของ ${name} Server`, both('aaahost'));
+    on(CONFIG, `${server} key <กุญแจ>`, 'กุญแจร่วม ต้องตรงกับที่ Server', both('aaakey'));
+    on(CONFIG, `no ${server} host`, 'ลบ Server', manage('aaahost', [], true));
+    on(CONFIG, `no ${server} key`, 'ลบกุญแจร่วม', manage('aaakey', [], true));
+  }
+  on(CONFIG, 'logging host <ip>', 'ส่งบันทึกไป Syslog Server', manage('log', (p) => [p.ip]));
+  on(CONFIG, 'no logging host <ip>', 'เลิกส่งบันทึก', manage('log', (p) => [p.ip], true));
+  on(CONFIG, 'logging trap <ระดับ>', 'ส่งเฉพาะระดับนี้และที่สำคัญกว่า เช่น 4 หรือ warnings', manage('loglevel', (p) => [p['ระดับ'].toLowerCase()]));
+  on(CONFIG, 'no logging trap', 'กลับเป็นระดับ informational', manage('loglevel', [], true));
+  on(CONFIG, 'ntp server <ip>', 'เทียบเวลากับ Server นี้', manage('ntp', (p) => [p.ip]));
+  on(CONFIG, 'no ntp server <ip>', 'เลิกเทียบเวลา', manage('ntp', (p) => [p.ip], true));
+  on(CONFIG, 'snmp-server community <ชื่อ-community> ro', 'ให้อ่านค่าด้วย SNMP', manage('snmpro', (p) => [p['ชื่อ-community']]));
+  on(CONFIG, 'snmp-server community <ชื่อ-community> rw', 'ให้อ่านและแก้ค่าด้วย SNMP', manage('snmprw', (p) => [p['ชื่อ-community']]));
+  on(CONFIG, 'no snmp-server community <ชื่อ-community>', 'ลบ Community', (cx, p) => {
+    const name = p['ชื่อ-community'];
+    const { snmpRo, snmpRw } = cx.dev.mgmt;
+    if (snmpRo !== name && snmpRw !== name) fail(`ไม่มี Community ${name}`);
+    if (snmpRo === name) manage('snmpro', [], true)(cx, p);
+    if (snmpRw === name) manage('snmprw', [], true)(cx, p);
+  });
+  on(CONFIG, 'snmp-server host <ip>', 'แจ้งเหตุด้วย SNMP Trap ไปเครื่องนี้', manage('trap', (p) => [p.ip]));
+  on(CONFIG, 'no snmp-server host <ip>', 'เลิกแจ้งเหตุ', manage('trap', (p) => [p.ip], true));
+  on(CONFIG, 'banner motd <ข้อความ...>', 'ข้อความที่เห็นก่อนเข้าเครื่อง', manage('banner', (p) => [p['ข้อความ'].replace(/^([#^@%])(.*)\1$/, '$2')]));
+  on(CONFIG, 'no banner motd', 'ลบข้อความ', manage('banner', [], true));
+
+  on(BOTH, 'show logging', 'บันทึกเหตุการณ์ของเครื่อง', show('logging'));
+  on(BOTH, 'show clock', 'เวลาของเครื่อง', show('clock'));
+  on(BOTH, 'show ntp status', 'สถานะการเทียบเวลา', show('ntp'));
+  on(BOTH, 'show snmp', 'ค่าของ SNMP', show('snmp'));
+  on(BOTH, 'show ip ssh', 'SSH พร้อมใช้หรือไม่', show('ssh'));
+  on(BOTH, 'show users', 'ผู้ใช้ และคนที่กำลังเข้าจากเครื่องอื่น', show('users'));
+  on('priv', 'clear logging', 'ล้างบันทึกในเครื่อง', (cx) => {
+    cx.dev.logs.length = 0;
+  });
+
+  /** ต่อไปเครื่องอื่น  หน้าจอเป็นผู้ให้ connect เพราะต้องถามชื่อและรหัส */
+  const goto = (proto) => (cx, p) => {
+    if (!cx.connect) fail('คำสั่งนี้ใช้ได้ในหน้าคำสั่งเท่านั้น');
+    if (!NL.hasStack(cx.dev)) fail('เครื่องนี้ยังไม่มี IP ตั้งที่ interface vlan ก่อน');
+    const [user, host] = p['ปลายทาง'].includes('@') ? p['ปลายทาง'].split('@') : [p['ชื่อผู้ใช้'] || '', p['ปลายทาง']];
+    return cx.connect(cx.dev, { proto, target: host, user });
+  };
+  on(BOTH, 'ssh <ปลายทาง>', 'เข้าเครื่องอื่นแบบเข้ารหัส เช่น ssh admin@10.0.0.2', goto('ssh'));
+  on(BOTH, 'ssh -l <ชื่อผู้ใช้> <ปลายทาง>', 'เข้าเครื่องอื่นแบบเข้ารหัส', goto('ssh'));
+  on(BOTH, 'telnet <ปลายทาง>', 'เข้าเครื่องอื่นแบบไม่เข้ารหัส', goto('telnet'));
+
+  /** ย้าย Config กับ Server  way = ผลของ parseUrl */
+  function moveFile(cx, url, verb, text, done) {
+    const way = NL.Mgmt.parseUrl(url);
+    if (!way) fail('เขียนที่อยู่เป็น tftp://<ip>/<ชื่อไฟล์> หรือ sftp://<ผู้ใช้>@<ip>/<ชื่อไฟล์> เช่น tftp://10.0.0.5/r1.cfg');
+    if (!NL.hasStack(cx.dev)) fail('เครื่องนี้ยังไม่มี IP ตั้งที่ interface vlan ก่อน');
+    const go = async (next, pass) => {
+      let result = null;
+      await next.busy(async () => {
+        result = await next.sim.transfer(next.dev, { ...way, pass }, verb, way.name, text);
+      });
+      if (!result) fail('% คำสั่งนี้ใช้ในที่นี้ไม่ได้');
+      if (result.error) fail(`%Error ${way.proto}://${way.host}/${way.name}: ${result.error}`);
+      await done(next, result.text);
+    };
+    if (way.proto === 'tftp') return go(cx, '');
+    if (!way.user) fail('SFTP ต้องระบุผู้ใช้ เช่น sftp://backup@10.0.0.5/r1.cfg');
+    question(cx, 'Password: ', go, true);
+    return undefined;
+  }
+  const sent = (cx) => cx.print('ส่งไฟล์แล้ว [OK]');
+  const startupOf = (cx) => cx.dev.startup || fail('ยังไม่เคยบันทึก startup-config');
+  on('priv', 'copy running-config <ที่อยู่ไฟล์>', 'ส่ง Config ที่ใช้อยู่ไปเก็บที่ Server', (cx, p) => moveFile(cx, p['ที่อยู่ไฟล์'], 'put', config(cx.dev), sent));
+  on('priv', 'copy startup-config <ที่อยู่ไฟล์>', 'ส่ง Config ที่บันทึกไว้ไปเก็บที่ Server', (cx, p) => moveFile(cx, p['ที่อยู่ไฟล์'], 'put', startupOf(cx), sent));
+  on('priv', 'copy <ที่อยู่ไฟล์> running-config', 'นำไฟล์จาก Server มาใช้ทับค่าเดิม', (cx, p) => moveFile(cx, p['ที่อยู่ไฟล์'], 'get', '', async (next, text) => {
+    const result = await preview(next.dev, text, false);
+    commit(next.net, next.dev, result);
+    next.print(`ใช้แล้ว ${result.used} บรรทัด`);
+    for (const x of result.errors.slice(0, 20)) next.print(`บรรทัด ${x.line} ใช้ไม่ได้: ${x.text} (${x.why})`);
+  }));
+  on('priv', 'copy <ที่อยู่ไฟล์> startup-config', 'นำไฟล์จาก Server มาเป็นค่าที่ใช้ตอนเปิดเครื่อง', (cx, p) => moveFile(cx, p['ที่อยู่ไฟล์'], 'get', '', (next, text) => {
+    if (!text.trim()) fail('ไฟล์ว่าง');
+    update(next, { startup: text });
+    next.print('บันทึกลง startup-config แล้ว มีผลเมื่อ reload');
+  }));
+
   /** คำอธิบายของคำที่ยังต้องพิมพ์ต่อ */
   const GROUPS = {
+    username: 'ผู้ใช้ของเครื่องนี้', line: 'การเข้าจากเครื่องอื่น', vty: 'สาย SSH และ Telnet', transport: 'วิธีเข้าที่อนุญาต', input: 'วิธีเข้าที่อนุญาต', aaa: 'ตรวจผู้ใช้กับ Server กลาง', 'radius-server': 'RADIUS Server', 'tacacs-server': 'TACACS+ Server',
+    logging: 'บันทึกเหตุการณ์ (Syslog)', ntp: 'เทียบเวลา', 'snmp-server': 'ให้ดูและแก้ค่าด้วย SNMP', community: 'รหัสของ SNMP', banner: 'ข้อความก่อนเข้าเครื่อง', key: 'กุญแจของ SSH', enable: 'รหัสของคำสั่ง enable', ssh: 'เข้าเครื่องอื่นแบบเข้ารหัส',
     zone: 'Zone ของ Firewall', 'zone-pair': 'กฎระหว่าง Zone', 'zone-member': 'Zone ของพอร์ต', security: 'Firewall แบบ Zone', crypto: 'VPN ระหว่างสาขา', dhcp: 'DHCP', arp: 'ตาราง ARP และการตรวจ ARP', snooping: 'กัน DHCP ปลอม', inspection: 'กัน ARP ปลอม', match: 'วงที่ต้องเข้าอุโมงค์',
     show: 'ดูสถานะและค่าที่ตั้ง', copy: 'คัดลอก Config', clear: 'ล้างตาราง', configure: 'ตั้งค่า', erase: 'ลบค่าที่บันทึก', no: 'ยกเลิกค่าที่ตั้ง', ip: 'ค่าของ IPv4', ipv6: 'ค่าของ IPv6',
     router: 'แลกเส้นทางอัตโนมัติ', switchport: 'โหมดและ VLAN ของพอร์ต', trunk: 'ค่าของ Trunk', access: 'ค่าของ Access', 'channel-group': 'รวมหลายสายเป็น EtherChannel', 'spanning-tree': 'STP กันสายวน', power: 'จ่ายไฟผ่านสาย (PoE)', inline: 'จ่ายไฟผ่านสาย (PoE)', cdp: 'เพื่อนบ้าน (CDP)', lldp: 'เพื่อนบ้าน (LLDP)', 'storm-control': 'กันข้อมูลท่วม', mdix: 'สลับคู่สายให้เอง', voice: 'VLAN ของเสียง', nd: 'NDP ของ IPv6', counters: 'ตัวนับของพอร์ต',
@@ -1134,7 +1278,7 @@
     }
     // ดูว่าเป็นคำสั่งของโหมด enable ที่พิมพ์ผิดที่หรือไม่
     if (/^(sh|sho|show|ping|copy|write|wr|reload)$/i.test(first.text)) fail(`% คำสั่งนี้อยู่ในโหมด enable ใช้ do ${raw.trim()} หรือพิมพ์ end ก่อน`);
-    const elsewhere = best.depth === 0 && ['sport', 'svi', 'rport', 'rsub', 'vlan', 'acl', 'router', 'bgp', 'router6', 'zpair', 'crypto'].some((mode) => parse(listFor(dev, mode), raw).hit);
+    const elsewhere = best.depth === 0 && ['sport', 'svi', 'rport', 'rsub', 'vlan', 'acl', 'router', 'bgp', 'router6', 'zpair', 'crypto', 'vty'].some((mode) => parse(listFor(dev, mode), raw).hit);
     fail(elsewhere ? `% “${raw.trim()}” ต้องเข้าโหมดย่อยก่อน เช่น interface ${dev.ports[0].name}` : best.problem);
   }
 
@@ -1190,7 +1334,9 @@
       const word = line.toLowerCase();
       if (word === 'end') session.mode = 'priv';
       else if (word === 'exit') session.mode = session.mode === 'config' ? 'priv' : 'config';
-      else if (word === 'help') help(dev, session, '').forEach(print);
+      if (session.mode === 'priv') NL.Mgmt.log(ctx.net, dev, 5, `%SYS-5-CONFIG_I: Configured from ${session.via ? `vty by ${session.via.user} (${session.via.ip})` : 'console'}`);
+      if (word === 'end' || word === 'exit') return;
+      if (word === 'help') help(dev, session, '').forEach(print);
       else if (/^do\s/.test(word)) {
         await execLine({ ...ctx, session: { ...session, mode: 'priv' } }, line.slice(2).trim(), print);
         print('');
@@ -1199,6 +1345,11 @@
       if (!(err instanceof Problem)) throw err;
       print(err.message);
       if (!isConfig(session.mode)) print('');
+    } finally {
+      if (ctx.sim) {
+        ctx.sim.flushLogs();
+        ctx.sim.autoNtp();
+      }
     }
   }
 
@@ -1262,7 +1413,7 @@
     return raw.slice(0, raw.length - partial.length) + shared + (words.length === 1 ? ' ' : '');
   }
 
-  const SUFFIX = { exec: '>', priv: '#', config: '(config)#', sport: '(config-if)#', svi: '(config-if)#', rport: '(config-if)#', rsub: '(config-subif)#', vlan: '(config-vlan)#', router: '(config-router)#', bgp: '(config-router)#', acl: '(config-acl)#', acl6: '(config-acl)#', router6: '(config-router)#', zpair: '(config-sec-zone-pair)#', crypto: '(config-crypto-map)#' };
+  const SUFFIX = { exec: '>', priv: '#', config: '(config)#', sport: '(config-if)#', svi: '(config-if)#', rport: '(config-if)#', rsub: '(config-subif)#', vlan: '(config-vlan)#', router: '(config-router)#', bgp: '(config-router)#', acl: '(config-acl)#', acl6: '(config-acl)#', router6: '(config-router)#', zpair: '(config-sec-zone-pair)#', crypto: '(config-crypto-map)#', vty: '(config-line)#' };
   const prompt = (dev, session) => (session.ask ? session.ask.text : dev.name + (session.targets.length > 1 && session.mode === 'sport' ? '(config-if-range)#' : SUFFIX[session.mode]));
 
   /* ------------------------------------------------------------------ */

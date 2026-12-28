@@ -444,9 +444,9 @@
       if (NL.isHost(dev) || dev.type === 'ap') {
         const ip = svg('text', { y: 65, class: 'd-ip' }, g);
         ip.textContent = dev.type === 'ap' ? dev.ssid : dev.ip || (dev.v6now && shortV6(dev.v6now.addr)) || (dev.dhcp ? 'รอ DHCP' : 'ยังไม่มี IP');
-      } else if (dev.layer3) {
+      } else if (dev.layer3 || (dev.type === 'switch' && dev.svis.length)) {
         const label = svg('text', { y: 65, class: 'd-ip' }, g);
-        label.textContent = 'Layer 3';
+        label.textContent = dev.layer3 ? 'Layer 3' : dev.svis[0].ip;
       }
     }
   }
@@ -616,7 +616,7 @@
       toast('ต้นทางของ Ping ต้องเป็น PC, Laptop หรือ Server', 'error');
       return;
     }
-    if (!NL.isHost(dev) && !NL.isRouter(dev)) {
+    if (!NL.isHost(dev) && !NL.hasStack(dev)) {
       toast(`${plainName(dev)} ไม่มี IP จึง Ping ไม่ได้`, 'error');
       return;
     }
@@ -1370,7 +1370,7 @@
   /* แอนิเมชันข้อมูลวิ่งตามสาย                                             */
   /* ------------------------------------------------------------------ */
   function kindVisible(kind) {
-    const name = { RIP: 'routing', OSPF: 'routing', BGP: 'routing', NDP: 'ipv6', ICMPV6: 'ipv6', DHCPV6: 'dhcp', ESP: 'vpn', CDP: 'routing', LLDP: 'routing' }[kind] || kind.toLowerCase();
+    const name = { RIP: 'routing', OSPF: 'routing', BGP: 'routing', NDP: 'ipv6', ICMPV6: 'ipv6', DHCPV6: 'dhcp', ESP: 'vpn', CDP: 'routing', LLDP: 'routing', SSH: 'manage', TELNET: 'manage', SYSLOG: 'manage', NTP: 'manage', SNMP: 'manage', RADIUS: 'manage', TACACS: 'manage', TFTP: 'manage' }[kind] || kind.toLowerCase();
     return $('filter-' + name).checked;
   }
 
@@ -1488,6 +1488,7 @@
       rows.push(['IP ต้นทาง', f.ip.src]);
       rows.push(['IP ปลายทาง', f.ip.dst]);
       rows.push(['TTL', f.ip.ttl]);
+      if (NL.Mgmt.KINDS[f.kind]) rows.push(...NL.Mgmt.details(f));
       if (f.icmp) rows.push([f.kind === 'ICMP' ? 'ICMP' : 'ICMPv6', `${NL.ICMP_NAMES[f.icmp.type]} seq ${f.icmp.seq}`]);
       if (f.kind === 'DHCP') {
         rows.push(['DHCP', f.dhcp.op.toUpperCase()]);
@@ -1678,6 +1679,8 @@
 
   const layer2 = NL.layer2Ui({ net, sim, el, toast, dropdown, checkbox, textInput, smallButton, alertLine, wideTable, portCell, portIssues, savePorts, refresh: renderDeviceDialog, closeDialog: () => deviceDialog.close() });
 
+  const manageView = NL.manageUi({ net, sim, el, toast, dropdown, smallButton, wideTable, gridForm, serviceToggle, refresh: renderDeviceDialog });
+
   function openLinkDialog(id) {
     openLink = id;
     renderLinkDialog();
@@ -1719,15 +1722,19 @@
 
   function tabsFor(dev) {
     const tabs = [['config', dev.area ? 'กรอบ' : dev.type === 'note' ? 'ข้อความ' : dev.type === 'switch' ? 'พอร์ต' : 'ตั้งค่า']];
-    if (dev.type === 'server') tabs.push(['dhcp', 'DHCP'], ['dns', 'DNS'], ['web', 'เว็บ']);
+    if (dev.type === 'server') tabs.push(['dhcp', 'DHCP'], ['dns', 'DNS'], ['web', 'เว็บ'], ['aaa', 'AAA'], ['inbox', 'บันทึกและเวลา'], ['files', 'ไฟล์']);
     if (NL.isHost(dev)) tabs.push(['ipv6', 'IPv6'], ['terminal', 'Command Prompt'], ['arp', 'ตาราง ARP']);
     if (dev.type === 'switch') tabs.push(['vlan', 'VLAN'], ['link', 'สายและความเร็ว'], ['power', 'PoE และเสียง'], ['stp', 'STP'], ['security', 'Port Security'], ['guard', 'กัน DHCP/ARP ปลอม'], ['storm', 'กันข้อมูลท่วม/RA'], ['near', 'เพื่อนบ้าน'], ['channel', 'EtherChannel'], ['layer3', 'Layer 3']);
     if (dev.type === 'switch' || dev.type === 'ap') tabs.push(['mac', 'ตาราง MAC']);
     if (dev.type === 'switch' && dev.layer3) tabs.push(['routes', 'ตาราง Routing'], ['standby', 'Gateway สำรอง'], ['arp', 'ตาราง ARP']);
     if (dev.type === 'switch' || dev.type === 'router') tabs.splice(1, 0, ['terminal', 'คำสั่ง'], ['text', NL.Cli.savedState(dev) === 'changed' ? 'Config *' : 'Config']);
     if (dev.type === 'router') tabs.push(['link', 'สายและความเร็ว'], ['near', 'เพื่อนบ้าน'], ['subs', 'Sub-interface'], ['routes', 'ตาราง Routing'], ['bgp', 'BGP'], ['standby', 'Gateway สำรอง'], ['acl', 'ACL'], ['zones', 'Firewall'], ['nat', 'NAT'], ['vpn', 'VPN'], ['ipv6', 'IPv6'], ['arp', 'ตาราง ARP']);
+    if (NL.Mgmt.isManaged(dev)) tabs.push(['users', 'ผู้ใช้และรหัส'], ['remote', 'เข้าจากเครื่องอื่น'], ['monitor', 'Syslog NTP SNMP'], ['logs', 'บันทึก']);
     return tabs;
   }
+
+  const MANAGE_TABS = ['users', 'remote', 'monitor', 'logs'];
+  const SERVER_MANAGE = ['aaa', 'inbox', 'files'];
 
   // แท็บของ Switch ที่ใช้คู่กันรวมไว้ในแท็บเดียว แล้วเลือกต่อด้วยแท็บย่อย (แท็บที่ไม่อยู่ในนี้แสดงเดี่ยว)
   const SWITCH_TABS = [
@@ -1736,6 +1743,7 @@
     ['STP', ['stp']],
     ['ความปลอดภัย', ['security', 'guard', 'storm']],
     ['คำสั่ง', ['terminal', 'text']],
+    ['ดูแลเครื่อง', MANAGE_TABS],
     ['ตาราง MAC', ['mac']],
     ['เพิ่มเติม', ['near', 'channel', 'layer3', 'routes', 'standby', 'arp']],
   ];
@@ -1748,7 +1756,14 @@
     const tabs = tabsFor(dev);
     if (dev.type === 'router') {
       const setup = tabs.filter(([key]) => ROUTER_SETUP.includes(key));
-      return [[setup[0][1], setup], ...tabs.filter((tab) => !setup.includes(tab)).map((tab) => [tab[1], [tab]])];
+      const care = tabs.filter(([key]) => MANAGE_TABS.includes(key));
+      return [[setup[0][1], setup], ...tabs.filter((tab) => !setup.includes(tab) && !care.includes(tab)).map((tab) => [tab[1], [tab]]), ['ดูแลเครื่อง', care]];
+    }
+    if (dev.type === 'server') {
+      const care = tabs.filter(([key]) => SERVER_MANAGE.includes(key));
+      const list = tabs.filter((tab) => !care.includes(tab)).map((tab) => [tab[1], [tab]]);
+      list.splice(4, 0, ['ดูแลเครือข่าย', care]); // ต่อจากแท็บเว็บ
+      return list;
     }
     if (dev.type !== 'switch') return tabs.map((tab) => [tab[1], [tab]]);
     return SWITCH_TABS.map(([label, keys]) => {
@@ -1825,6 +1840,13 @@
       dhcp: renderDhcp,
       dns: renderDns,
       web: renderWeb,
+      users: manageView.renderUsers,
+      remote: manageView.renderRemote,
+      monitor: manageView.renderMonitor,
+      logs: manageView.renderLogs,
+      aaa: manageView.renderAaa,
+      inbox: manageView.renderInbox,
+      files: manageView.renderFiles,
       terminal: renderTerminal,
       text: renderConfigText,
     };
@@ -2760,11 +2782,12 @@
     const toggle = el('input', { type: 'checkbox', id: 'f-layer3', checked: dev.layer3 });
     toggle.addEventListener('change', () => change({ layer3: toggle.checked }));
     body.append(el('label', { className: 'check-row' }, [toggle, 'เปิด Layer 3 ให้ Switch นี้ส่งต่อระหว่าง VLAN ได้เอง']));
+    if (!dev.layer3) body.append(el('p', { className: 'muted', textContent: 'ถ้าต้องการแค่ IP ไว้ดูแลเครื่องด้วย SSH หรือ SNMP ให้ตั้ง IP ของ VLAN ด้านล่างโดยไม่ต้องเปิด Layer 3' }));
     if (dev.svis.length) {
       const live = new Map(net.ifaces(dev).map((x) => [x.vlan, Boolean(x.link)]));
       body.append(wideTable(['VLAN', 'IP Address', 'DHCP Relay', 'สถานะ', ''], dev.svis.map((x) => [
         `vlan${x.vlan}`, `${x.ip}/${NL.prefixLength(x.mask)}`, x.helper || '-',
-        el('span', { className: live.get(x.vlan) ? 'tag' : 'tag warn', textContent: !dev.layer3 ? 'Layer 3 ปิดอยู่' : live.get(x.vlan) ? 'ใช้งานได้' : 'ไม่มีพอร์ตที่ทำงานใน VLAN นี้' }),
+        el('span', { className: live.get(x.vlan) ? 'tag' : 'tag warn', textContent: !dev.layer3 && live.get(x.vlan) ? 'ใช้ดูแลเครื่องได้' : live.get(x.vlan) ? 'ใช้งานได้' : 'ไม่มีพอร์ตที่ทำงานใน VLAN นี้' }),
         smallButton('ลบ', () => change({ svis: dev.svis.filter((s) => s.vlan !== x.vlan) }), true),
       ])));
     } else body.append(el('p', { className: 'muted', textContent: 'ยังไม่มี VLAN ที่ตั้ง IP ไว้' }));
@@ -3222,7 +3245,7 @@
     };
     const [form, error] = gridForm([
       ['action', 'ผล', '', dropdown([['deny', 'ห้าม'], ['permit', 'อนุญาต']], 'deny', 'ผล')],
-      ['proto', 'ชนิด', '', dropdown([['any', 'ทั้งหมด'], ['icmp', 'ICMP (Ping)'], ['http', 'HTTP (เว็บ รวม TCP)'], ['https', 'HTTPS (พอร์ต 443)'], ['dns', 'DNS'], ['dhcp', 'DHCP'], ['esp', 'ESP (VPN)']], 'any', 'ชนิด')],
+      ['proto', 'ชนิด', '', dropdown([['any', 'ทั้งหมด'], ['icmp', 'ICMP (Ping)'], ['http', 'HTTP (เว็บ รวม TCP)'], ['https', 'HTTPS (พอร์ต 443)'], ['dns', 'DNS'], ['dhcp', 'DHCP'], ['esp', 'ESP (VPN)'], ['ssh', 'SSH และ SFTP'], ['telnet', 'Telnet'], ['snmp', 'SNMP'], ['syslog', 'Syslog'], ['ntp', 'NTP'], ['tftp', 'TFTP'], ['radius', 'RADIUS'], ['tacacs', 'TACACS+']], 'any', 'ชนิด')],
       ['port', 'เข้าทาง', '', dropdown([['-1', 'ทุกพอร์ต'], ...net.ifaces(dev).map((x) => [x.key, x.name])], '-1', 'เข้าทาง')],
       ['src', 'ต้นทาง', '192.168.2.0/24'], ['dst', 'ปลายทาง', '192.168.3.0/24'],
     ], 'เพิ่ม', (v) => {
@@ -3910,7 +3933,7 @@
 
   function refreshTables(devId) {
     if (openTool && openTool.kind === 'tables') openTool.render();
-    if (!openDevice || !['mac', 'arp', 'nat'].includes(openDevice.tab)) return;
+    if (!openDevice || !['mac', 'arp', 'nat', 'logs', 'inbox'].includes(openDevice.tab)) return;
     if (devId && devId !== openDevice.id) return;
     renderDeviceDialog();
   }
@@ -4093,18 +4116,58 @@
   /* ------------------------------------------------------------------ */
   function terminalOf(dev) {
     if (!terminals.has(dev.id)) {
-      terminals.set(dev.id, { lines: [NL.isHost(dev) ? 'NetLab Command Prompt' : 'NetLab Console', 'พิมพ์ help เพื่อดูคำสั่งทั้งหมด', ''], history: [], busy: false, draft: '', session: NL.Cli.session() });
+      terminals.set(dev.id, { lines: [NL.isHost(dev) ? 'NetLab Command Prompt' : 'NetLab Console', 'พิมพ์ help เพื่อดูคำสั่งทั้งหมด', ''], history: [], busy: false, stack: [], ask: null, draft: '', session: NL.Cli.session() });
     }
     return terminals.get(dev.id);
   }
 
-  const promptOf = (dev) => (NL.isHost(dev) ? 'C:\\>' : NL.Cli.prompt(dev, terminalOf(dev).session));
+  /** เครื่องที่หน้าคำสั่งนี้คุมอยู่: ตัวเอง หรือเครื่องที่เข้าไปด้วย SSH/Telnet  คืน null เมื่อเป็น Command Prompt ของ PC */
+  function consoleOf(dev) {
+    const term = terminalOf(dev);
+    const top = term.stack[term.stack.length - 1];
+    if (top) return net.devices.has(top.devId) ? { dev: net.devices.get(top.devId), session: top.session } : null;
+    return NL.isHost(dev) ? null : { dev, session: term.session };
+  }
+
+  function promptOf(dev) {
+    const term = terminalOf(dev);
+    if (term.ask) return term.ask.text;
+    const at = consoleOf(dev);
+    if (at) return NL.Cli.prompt(at.dev, at.session);
+    return term.stack.length ? '>' : 'C:\\>';
+  }
+
+  /** กำลังพิมพ์รหัสอยู่ ห้ามแสดงและห้ามจำ */
+  function hiding(dev) {
+    const term = terminalOf(dev);
+    const at = consoleOf(dev);
+    return Boolean(term.ask ? term.ask.secret : at && at.session.ask && at.session.ask.secret);
+  }
+  const asking = (dev) => Boolean(terminalOf(dev).ask || (consoleOf(dev) && consoleOf(dev).session.ask));
+
+  /** ถามข้อความในหน้าคำสั่งแล้วรอผู้ใช้ตอบ */
+  function askLine(dev, text, secret) {
+    const term = terminalOf(dev);
+    return new Promise((resolve) => {
+      term.ask = { text, secret, resolve };
+      term.busy = false;
+      refreshTerminal(dev);
+    });
+  }
+
+  /** สิ่งที่คำสั่งต้องใช้ในหน้านี้  home = เครื่องเจ้าของหน้าคำสั่ง */
+  function terminalContext(home, print) {
+    const term = terminalOf(home);
+    const cx = { net, sim, print, busy: (work) => whileBusy(home, work), refresh: () => refreshTerminal(home), ask: (text, secret) => askLine(home, text, secret) };
+    cx.connect = (from, way) => whileBusy(home, () => NL.Mgmt.connect({ ...cx, dev: from }, term.stack, way));
+    return cx;
+  }
 
   function renderTerminal(dev, body) {
     const term = terminalOf(dev);
     const output = el('pre', { textContent: term.lines.join('\n') });
-    const input = el('input', { autocomplete: 'off', spellcheck: false, value: term.draft });
-    input.setAttribute('aria-label', 'พิมพ์คำสั่ง');
+    const input = el('input', { type: hiding(dev) ? 'password' : 'text', autocomplete: hiding(dev) ? 'new-password' : 'off', spellcheck: false, value: term.draft });
+    input.setAttribute('aria-label', hiding(dev) ? 'พิมพ์รหัส' : 'พิมพ์คำสั่ง');
     input.setAttribute('autocapitalize', 'off');
     term.draft = '';
     const form = el('form', { hidden: term.busy }, [el('span', { textContent: promptOf(dev) }), input]);
@@ -4113,10 +4176,10 @@
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       const command = input.value;
-      if (command.trim() && !term.session.ask) term.history.push(command.trim());
+      if (command.trim() && !asking(dev)) term.history.push(command.trim());
       runCommand(dev, command);
     });
-    if (!NL.isHost(dev)) {
+    if (consoleOf(dev)) {
       input.addEventListener('keydown', (e) => assistTyping(dev, input, e));
       input.addEventListener('paste', (e) => pasteCommands(dev, input, e));
     }
@@ -4143,15 +4206,16 @@
   function assistTyping(dev, input, e) {
     const term = terminalOf(dev);
     const raw = input.value;
-    if (term.session.ask || e.isComposing || input.selectionStart !== raw.length) return;
+    const at = consoleOf(dev);
+    if (!at || asking(dev) || e.isComposing || input.selectionStart !== raw.length) return;
     if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && raw.trim()) { // ช่องว่างเปล่าให้ Tab ไปปุ่มถัดไปตามปกติ
       e.preventDefault();
-      const next = NL.Cli.complete(dev, term.session, raw);
+      const next = NL.Cli.complete(at.dev, at.session, raw);
       if (next !== null) input.value = next;
-    } else if (e.key === '?' && !NL.Cli.inText(dev, term.session, raw)) {
+    } else if (e.key === '?' && !NL.Cli.inText(at.dev, at.session, raw)) {
       e.preventDefault();
       printLine(term, `${promptOf(dev)} ${raw}?`);
-      for (const line of NL.Cli.help(dev, term.session, raw)) printLine(term, line);
+      for (const line of NL.Cli.help(at.dev, at.session, raw)) printLine(term, line);
       printLine(term, '');
       term.draft = raw;
       refreshTerminal(dev);
@@ -4192,7 +4256,7 @@
     term.busy = true;
     refreshTerminal(dev);
     try {
-      await work();
+      return await work();
     } finally {
       term.busy = false;
     }
@@ -4202,12 +4266,23 @@
   async function runCommand(dev, raw, quiet) {
     const term = terminalOf(dev);
     const print = (line) => printLine(term, line);
-    print(promptOf(dev) + (NL.isHost(dev) || !raw ? '' : ' ') + raw);
+    const secret = hiding(dev);
+    print(promptOf(dev) + (!consoleOf(dev) || !raw || asking(dev) ? '' : ' ') + (secret ? '' : raw));
+    if (term.ask) { // กำลังตอบคำถามของคำสั่งที่ยังทำอยู่
+      const { resolve } = term.ask;
+      term.ask = null;
+      term.busy = true;
+      refreshTerminal(dev);
+      resolve(secret ? raw : raw.trim());
+      return;
+    }
     const args = raw.trim().split(/\s+/);
     const command = args.shift().toLowerCase();
-    if (!NL.isHost(dev)) {
+    const at = consoleOf(dev);
+    if (at || term.stack.length) {
       if (command === 'cls') term.lines = [];
-      else await NL.Cli.run({ net, sim, dev, session: term.session, busy: (work) => whileBusy(dev, work), refresh: () => refreshTerminal(dev) }, raw, print);
+      else if (term.stack.length) await NL.Mgmt.remoteLine(terminalContext(dev, print), term.stack, raw);
+      else await NL.Cli.run({ ...terminalContext(dev, print), dev, session: term.session }, raw, print);
       if (!quiet && net.devices.has(dev.id)) refreshTerminal(dev);
       return;
     }
@@ -4223,6 +4298,12 @@
       print('curl [http:// หรือ https://]<ip หรือชื่อ>[:พอร์ต]  เปิดหน้าเว็บ (IPv6 ใส่ใน [ ])');
       print('nslookup <ชื่อ>      ถาม IP จาก DNS Server');
       print('tracert <ip หรือชื่อ>  แสดง Router ทุกตัวที่ผ่านระหว่างทาง');
+      print('ssh <ผู้ใช้>@<ip>     เข้าไปตั้งค่า Router หรือ Switch แบบเข้ารหัส');
+      print('telnet <ip>          เข้าไปตั้งค่าแบบไม่เข้ารหัส');
+      print('snmpget | snmpwalk <ip> <community> [ชื่อค่า]  ถามค่าจากอุปกรณ์');
+      print('snmpset <ip> <community> <ชื่อค่า> <ค่าใหม่>');
+      print('tftp <ip> get|put <ไฟล์> [ข้อความ]  รับหรือส่งไฟล์');
+      print('sftp <ผู้ใช้>@<ip> get|put <ไฟล์> [ข้อความ]  รับหรือส่งไฟล์แบบเข้ารหัส');
       print('arp -a               แสดงตาราง ARP');
       print('arp -d               ล้างตาราง ARP');
       print('arpspoof <เครื่องที่จะหลอก> <IP ที่แอบอ้าง>  ส่ง ARP ปลอมในแล็บ เพื่อทดสอบ ARP Inspection');
@@ -4270,6 +4351,40 @@
             nolink: 'Media disconnected ยังไม่ได้เชื่อมต่อเครือข่าย',
             busy: 'กำลังขอที่อยู่อยู่แล้ว รอสักครู่',
           }[result]);
+        });
+      }
+      print('');
+    } else if (command === 'ssh' || command === 'telnet') {
+      if (args[0] === '-l' && args.length === 3) args.splice(0, 3, `${args[1]}@${args[2]}`);
+      const [user, target] = (args[0] || '').includes('@') ? args[0].split('@') : ['', args[0] || ''];
+      if (!target || args.length > 1) print(command === 'ssh' ? 'วิธีใช้: ssh <ผู้ใช้>@<ip> เช่น ssh admin@192.168.1.254' : 'วิธีใช้: telnet <ip>');
+      else await terminalContext(dev, print).connect(dev, { proto: command, target, user });
+      print('');
+    } else if (['snmpget', 'snmpwalk', 'snmpset'].includes(command)) {
+      const verb = command.slice(4);
+      const [target, community, name, ...value] = args;
+      if (!community || (verb !== 'walk' && !name) || (verb === 'set' && !value.length)) print(`วิธีใช้: ${command} <ip> <community> ${{ get: '<ชื่อค่า> เช่น sysName', walk: '[ขึ้นต้นด้วย] เช่น ifOperStatus', set: '<ชื่อค่า> <ค่าใหม่> เช่น ifAdminStatus.2 down' }[verb]}`);
+      else {
+        await whileBusy(dev, async () => {
+          const result = await sim.snmp(dev, target, verb, community, name, value.join(' '));
+          if (result.error) print(result.error);
+          else for (const [key, now] of result.values) print(`${key} = ${now}`);
+        });
+      }
+      print('');
+    } else if (command === 'tftp' || command === 'sftp') {
+      const [user, host] = (args[0] || '').includes('@') ? args[0].split('@') : ['', args[0] || ''];
+      const verb = (args[1] || '').toLowerCase();
+      const text = raw.trim().split(/\s+/).slice(4).join(' ');
+      if (!host || !['get', 'put'].includes(verb) || !NL.Mgmt.isFileName(args[2]) || (verb === 'put' && !text) || (command === 'sftp') !== Boolean(user)) {
+        print(`วิธีใช้: ${command} ${command === 'sftp' ? '<ผู้ใช้>@' : ''}<ip> get|put <ไฟล์> [ข้อความ] เช่น ${command} ${command === 'sftp' ? 'backup@' : ''}192.168.1.10 get r1.cfg`);
+      } else {
+        await whileBusy(dev, async () => {
+          const pass = command === 'sftp' ? await askLine(dev, 'Password: ', true) : '';
+          const result = await sim.transfer(dev, { proto: command, host, user, pass }, verb, args[2], text);
+          if (result.error) print(`${command}: ${result.error}`);
+          else if (verb === 'put') print(`ส่ง ${args[2]} แล้ว`);
+          else for (const line of result.text.split('\n')) print(line);
         });
       }
       print('');
@@ -4375,7 +4490,7 @@
   /* ---------- ตรวจเส้นทาง ---------- */
   async function clickWithTrace(id) {
     const dev = net.devices.get(id);
-    if (!NL.isHost(dev) && !NL.isRouter(dev)) {
+    if (!NL.isHost(dev) && !NL.hasStack(dev)) {
       toast(`${plainName(dev)} ไม่มี IP ให้เลือก PC, Laptop, Server หรือ Router`, 'error');
       return;
     }
@@ -4700,7 +4815,7 @@
   function openSubnet() {
     // เริ่มจากวงของเครื่องที่เลือกอยู่ ถ้ามี
     const dev = state.selected && state.selected.kind === 'device' ? net.devices.get(state.selected.id) : null;
-    const spot = dev && (NL.isHost(dev) ? dev : NL.isRouter(dev) ? net.ifaces(dev).find((x) => x.ip) : null);
+    const spot = dev && (NL.isHost(dev) ? dev : NL.hasStack(dev) ? net.ifaces(dev).find((x) => x.ip) : null);
     const start = spot && spot.ip ? `${spot.ip}/${NL.prefixLength(spot.mask)}` : '192.168.1.0/24';
     showTool('subnet', 'คำนวณ Subnet', () => renderSubnet(start), 'wide');
     $('f-sn-net').select();
@@ -4950,7 +5065,11 @@
       // เครื่องของคนที่แก้เป็นผู้ขอ IP แล้ว ไม่ต้องขอซ้ำจากทุกเครื่องในห้อง
       for (const dev of net.devices.values()) if (NL.isHost(dev)) dev.dhcpTried = dev.ports[0].link;
     } else {
-      if (!room || !room.watch) sim.autoDhcp();
+      if (!room || !room.watch) {
+        sim.autoDhcp();
+        sim.autoNtp();
+        sim.flushLogs();
+      }
       pushRoomSoon();
     }
     sim.announceStandby();
@@ -5242,6 +5361,22 @@
     };
   }
 
+  function demoManage() {
+    const users = [{ name: 'admin', secret: 'lab123', level: 15 }];
+    return {
+      devices: [
+        demoHost('pc', 'pc0', 'AdminPC', -330, 90, { ip: '192.168.1.1', gateway: '192.168.1.254' }),
+        { id: 'sw0', type: 'switch', name: 'Switch0', x: -140, y: -60, svis: [{ vlan: 1, ip: '192.168.1.2', mask: LAN_MASK }], gateway: '192.168.1.254', mgmt: { users, login: 'local', transport: 'telnet', logHosts: ['192.168.2.10'], ntp: ['192.168.2.10'], snmpRo: 'lab-read' } },
+        {
+          id: 'r0', type: 'router', name: 'Router0', x: 110, y: -60, ports: [{ ip: '192.168.1.254', mask: LAN_MASK }, { ip: '192.168.2.254', mask: LAN_MASK }],
+          mgmt: { users, login: 'local', transport: 'ssh', domain: 'lab.local', key: true, logHosts: ['192.168.2.10'], ntp: ['192.168.2.10'], snmpRo: 'lab-read' },
+        },
+        demoHost('server', 'sv0', 'AdminServer', 330, 90, { ip: '192.168.2.10', gateway: '192.168.2.254', services: { syslog: { on: true }, ntp: { on: true }, files: { tftp: true } } }),
+      ],
+      links: [wire('pc0', 0, 'sw0', 0), wire('sw0', 7, 'r0', 0), wire('r0', 1, 'sv0', 0)],
+    };
+  }
+
   function demoV6() {
     const auto = { v6: { mode: 'auto' } };
     return {
@@ -5459,6 +5594,7 @@
     { title: 'TCP Handshake', about: 'ดู SYN, SYN-ACK, ACK ก่อนหน้าเว็บจะมาถึง และเทียบกับพอร์ตที่ปิด', make: demoTcp, tip: 'ลองพิมพ์ curl http://192.168.1.10 ที่ PC0 แล้วเทียบกับ curl http://192.168.1.10:81' },
     { title: 'OSPF หาทางสำรองเอง', about: 'Router 3 ตัวแลกเส้นทางกัน เมื่อสายขาดจะเปลี่ยนไปอีกทาง', make: demoOspf, tip: 'พิมพ์ tracert 192.168.3.1 ที่ PC0 แล้วลบสายระหว่าง Router0 กับ Router1 และลองอีกครั้ง' },
     { title: 'HTTPS และใบรับรอง', about: 'เทียบ HTTP ที่ใครก็อ่านได้ กับ HTTPS ที่เข้ารหัส', make: demoHttps, tip: 'ลองพิมพ์ curl http://web.lab แล้วเทียบกับ curl https://web.lab ที่ PC0' },
+    { title: 'ดูแลอุปกรณ์: SSH กับ Telnet', about: 'เข้า Router และ Switch จากเครื่องอื่น ส่งบันทึก เทียบเวลา และเก็บ Config', make: demoManage, tip: 'ที่ AdminPC ลองพิมพ์ telnet 192.168.1.2 แล้วกดดูแพ็กเก็ต Telnet จะเห็นรหัส จากนั้นลอง ssh admin@192.168.1.254 (รหัส lab123)' },
     { title: 'IPv6 ข้าม Router', about: 'PC ได้ที่อยู่เองจาก Router และคุยข้ามวงโดยไม่ต้องทำ NAT', make: demoV6, tip: 'ลองพิมพ์ ipconfig แล้ว ping 2001:db8:3::10 ที่ PC0' },
     { title: 'TCP ส่งซ้ำเมื่อข้อมูลหาย', about: 'สายฝั่ง Server ทิ้งข้อมูล 25% เทียบ TCP ที่ส่งซ้ำเอง กับ Ping ที่ไม่ส่งซ้ำ', make: demoResend, tip: 'พิมพ์ curl http://192.168.1.10 ที่ PC0 หลายครั้ง แล้วเทียบกับ ping 192.168.1.10 -n 10' },
     { title: 'เว็บและ ACL ผ่าน IPv6', about: 'Router1 ห้าม Ping ไปหา Server แต่ยังเปิดเว็บได้', make: demoWeb6, tip: 'ลองพิมพ์ curl http://[2001:db8:3::10] แล้วเทียบกับ ping 2001:db8:3::10 ที่ PC0' },

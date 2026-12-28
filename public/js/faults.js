@@ -448,6 +448,46 @@
         { on: 'guard', look: 'สายปกติแต่ STP ไม่ให้ข้อมูลผ่าน ใช้ show spanning-tree ที่ Switch1', where: 'Switch1 พอร์ต p8', answer: 'p8 ของ Switch1 เปิด Root Guard ทั้งที่เป็นทางไปหา Root Bridge ให้เลิกใช้', apply: patchPort('sw1', 7, { stpGuard: 'root' }) },
       ],
     },
+    {
+      key: 'manage',
+      title: 'ดูแลอุปกรณ์จากศูนย์กลาง',
+      about: 'SSH, RADIUS, Syslog, NTP, SNMP และ IP ของ Switch',
+      lab: () => {
+        const mgmt = (extra) => ({
+          transport: 'ssh', domain: 'lab.local', key: true, login: 'aaa', users: [{ name: 'rescue', secret: 'lab789', level: 15 }], aaa: { proto: 'radius', host: '192.168.9.10', key: 'lab-key', fallback: true },
+          logHosts: ['192.168.9.10'], ntp: ['192.168.9.10'], snmpRo: 'lab-read', ...extra,
+        });
+        return {
+          devices: [
+            pc('pc0', 'PC0', -330, 90, '192.168.1.1', '192.168.1.254'), box('switch', 'sw0', 'Switch0', -160, -70, { svis: [{ vlan: 1, ip: '192.168.1.2', mask: MASK }], gateway: '192.168.1.254', mgmt: mgmt() }),
+            box('router', 'r0', 'Router0', 60, -70, { ports: [lan('192.168.1.254'), lan('192.168.9.254')], mgmt: mgmt() }), box('switch', 'sw1', 'Switch1', 260, -70),
+            pc('adm', 'AdminPC', 180, 100, '192.168.9.1', '192.168.9.254'),
+            server('sv0', 'AdminServer', 370, 100, '192.168.9.10', '192.168.9.254', { services: { aaa: { on: true, key: 'lab-key', users: [{ name: 'admin', secret: 'lab123', level: 15 }] }, syslog: { on: true }, ntp: { on: true } } }),
+          ],
+          links: [wire('pc0', 0, 'sw0', 0), wire('sw0', 7, 'r0', 0), wire('r0', 1, 'sw1', 7), wire('adm', 0, 'sw1', 0), wire('sv0', 0, 'sw1', 1)],
+        };
+      },
+      goal: 'AdminPC ต้องเข้า Router0 (192.168.9.254) และ Switch0 (192.168.1.2) ด้วย SSH ผู้ใช้ admin รหัส lab123 ที่เก็บใน AdminServer ทั้งสองเครื่องส่งบันทึกและเทียบเวลากับ AdminServer และอ่าน SNMP ได้ด้วย lab-read (ผู้ใช้สำรองในเครื่องคือ rescue รหัส lab789)',
+      tasks: [
+        ['AdminPC เข้า Router0 ด้วย SSH ผู้ใช้ admin ได้', async (c) => (await c.login('adm', '192.168.9.254', 'ssh', 'admin', 'lab123')) === 15],
+        ['AdminPC เข้า Switch0 ด้วย SSH ผู้ใช้ admin ได้', async (c) => (await c.login('adm', '192.168.1.2', 'ssh', 'admin', 'lab123')) === 15],
+        ['บันทึกของทั้งสองเครื่องไปถึง AdminServer', async (c) => (await c.logsReach('r0', 'sv0')) && c.logsReach('sw0', 'sv0')],
+        ['ทั้งสองเครื่องเทียบเวลาได้', async (c) => (await c.timed('r0')) && c.timed('sw0')],
+        ['อ่าน SNMP ของทั้งสองเครื่องด้วย lab-read ได้', async (c) => Boolean((await c.snmp('adm', '192.168.9.254', 'get', 'lab-read', 'sysName')).values && (await c.snmp('adm', '192.168.1.2', 'get', 'lab-read', 'sysName')).values)],
+      ],
+      faults: [
+        { on: 'sw-gateway', look: 'PC0 Ping ไป Switch0 ได้ แต่คนละวงไปไม่ถึง Switch รู้ทางออกหรือไม่', where: 'Switch0 แท็บดูแลเครื่อง เลือก เข้าจากเครื่องอื่น', answer: 'Default Gateway ของ Switch0 ผิด ต้องเป็น 192.168.1.254', apply: (lab) => { at(lab, 'sw0').gateway = '192.168.1.253'; } },
+        { on: 'sw-ip', look: 'AdminPC ไปไม่ถึง Switch0 ใช้ show ip interface brief หรือดู IP ของ VLAN', where: 'Switch0 แท็บเพิ่มเติม เลือก Layer 3', answer: 'IP ของ Switch0 อยู่ผิด VLAN ต้องอยู่ที่ VLAN 1', apply: (lab) => { at(lab, 'sw0').svis[0].vlan = 99; } },
+        { on: 'r-aaa', look: 'ใช้ show logging ที่ Router0 ดูว่า RADIUS Server ตอบหรือไม่ rescue เข้าได้แต่ admin เข้าไม่ได้', where: 'Router0 แท็บดูแลเครื่อง เลือก เข้าจากเครื่องอื่น', answer: 'กุญแจร่วมของ Router0 ไม่ตรงกับ AdminServer ต้องเป็น lab-key', apply: (lab) => { at(lab, 'r0').mgmt.aaa.key = 'labkey'; } },
+        { on: 'r-ssh', look: 'ใช้ show ip ssh ที่ Router0', where: 'Router0 แท็บดูแลเครื่อง เลือก เข้าจากเครื่องอื่น', answer: 'Router0 ยังไม่ได้สร้างกุญแจของ SSH', apply: (lab) => { at(lab, 'r0').mgmt.key = false; } },
+        { on: 'sw-ssh', look: 'ใช้ show ip ssh ที่ Switch0 ว่าเปิดให้เข้าด้วยอะไร', where: 'Switch0 แท็บดูแลเครื่อง เลือก เข้าจากเครื่องอื่น', answer: 'Switch0 เปิดเฉพาะ Telnet ต้องเป็น SSH', apply: (lab) => { at(lab, 'sw0').mgmt.transport = 'telnet'; } },
+        { on: 'r-log', look: 'ใช้ show logging ที่ Router0 ดูระดับที่ส่ง', where: 'Router0 แท็บดูแลเครื่อง เลือก Syslog NTP SNMP', answer: 'Router0 ส่งเฉพาะระดับ 0 ถึง 1 เหตุการณ์ทั่วไปจึงไม่ถูกส่ง', apply: (lab) => { at(lab, 'r0').mgmt.logLevel = 1; } },
+        { on: 'sw-ntp', look: 'ใช้ show ntp status ที่ Switch0', where: 'Switch0 แท็บดูแลเครื่อง เลือก Syslog NTP SNMP', answer: 'NTP Server ของ Switch0 ผิด ต้องเป็น 192.168.9.10', apply: (lab) => { at(lab, 'sw0').mgmt.ntp = ['192.168.9.11']; } },
+        { on: 'sv-services', look: 'ไม่มีเครื่องไหนเทียบเวลาได้เลย ให้ดูที่ Server', where: 'AdminServer แท็บดูแลเครือข่าย เลือก บันทึกและเวลา', answer: 'AdminServer ปิดบริการ NTP อยู่', apply: (lab) => { at(lab, 'sv0').services.ntp.on = false; } },
+        { on: 'snmp', look: 'ลอง snmpget จาก AdminPC แล้วใช้ show snmp ที่ Switch0', where: 'Switch0 แท็บดูแลเครื่อง เลือก Syslog NTP SNMP', answer: 'Community ของ Switch0 ไม่ใช่ lab-read', apply: (lab) => { at(lab, 'sw0').mgmt.snmpRo = 'lab-reed'; } },
+        { on: 'acl', look: 'Ping ข้ามวงได้ แต่บางบริการไม่ผ่าน ใช้ show access-lists ที่ Router0', where: 'Router0 แท็บ ACL', answer: 'Router0 มีกฎห้าม SSH อยู่', apply: (lab) => { at(lab, 'r0').acl = [{ action: 'deny', proto: 'ssh', src: '0.0.0.0', srcMask: '0.0.0.0', dst: '0.0.0.0', dstMask: '0.0.0.0', port: -1, vlan: 0 }]; } },
+      ],
+    },
   ];
 
   const MAX_FAULTS = 3;

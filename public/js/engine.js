@@ -34,7 +34,7 @@
   const LIST_MAX = 50;          // จำนวนรายการสูงสุดของ NAT แบบ Static, การจอง IP และเพื่อนบ้าน BGP
   const ZONE_MAX = 10;          // จำนวน Zone ของ Firewall ต่อเครื่อง
   const VPN_MAX = 10;           // จำนวนอุโมงค์ VPN ต่อเครื่อง
-  const ACL_KINDS = ['icmp', 'dns', 'dhcp', 'http', 'https', 'esp'];
+  const ACL_KINDS = ['icmp', 'dns', 'dhcp', 'http', 'https', 'esp', 'ssh', 'telnet', 'snmp', 'syslog', 'ntp', 'tftp', 'radius', 'tacacs'];
   const MAX_QUEUE = 400;        // จำนวนเฟรมที่วิ่งพร้อมกันได้สูงสุด (กัน Broadcast Storm)
 
   /* ------------------------------------------------------------------ */
@@ -95,6 +95,11 @@
   /** อุปกรณ์ที่ส่งต่อแพ็กเก็ตข้ามวงได้: Router และ Switch ที่เปิด Layer 3 */
   function isRouter(dev) {
     return dev.type === 'router' || (dev.type === 'switch' && dev.layer3);
+  }
+
+  /** มี IP ของตัวเองให้เข้าไปดูแลได้: Router, Switch Layer 3 หรือ Switch ธรรมดาที่ตั้ง IP ให้ VLAN ไว้ (ส่งต่อข้ามวงไม่ได้) */
+  function hasStack(dev) {
+    return isRouter(dev) || (dev.type === 'switch' && dev.svis.length > 0);
   }
 
   // ข้อความแจ้งปัญหาที่ Router ส่งกลับไปหาต้นทาง
@@ -403,6 +408,7 @@
   function applySettings(dev, src) {
     NL.V6.applySettings(dev, src);
     NL.L2.applySettings(dev, src);
+    NL.Mgmt.applySettings(dev, src);
     if (dev.type === 'note') {
       dev.text = text(src.text).slice(0, NOTE_LIMIT);
       dev.color = isHex(src.color) ? src.color.toLowerCase() : NOTE_COLORS.includes(src.color) ? src.color : NOTE_COLORS[0];
@@ -446,6 +452,7 @@
             .map((x) => ({ name: normalName(x.name), ip: x.ip })),
         },
         web: { on: Boolean(web.on), port: validPort(web.port) || 80, title: text(web.title, 'ยินดีต้อนรับ').slice(0, 200), https: Boolean(web.https), cert: normalName(text(web.cert)).slice(0, 100) },
+        ...NL.Mgmt.serviceSettings(src.services),
       };
       dev.offers6 = new Map();
       dev.offers = new Map(); // IP ที่เสนอไปแล้วแต่ยังไม่ได้ยืนยัน: mac -> ip
@@ -539,7 +546,7 @@
   /** ค่าตั้งเฉพาะชนิดที่ต้องบันทึกลงไฟล์ */
   function exportSettings(dev) {
     const copy = (value) => JSON.parse(JSON.stringify(value));
-    const out = { ...NL.V6.exportSettings(dev), ...NL.L2.exportSettings(dev) };
+    const out = { ...NL.V6.exportSettings(dev), ...NL.L2.exportSettings(dev), ...NL.Mgmt.exportSettings(dev) };
     if (isHost(dev)) Object.assign(out, { dns: dev.dns, dhcp: dev.dhcp, dhcpServer: dev.dhcpServer });
     if (dev.type === 'note') Object.assign(out, { text: dev.text, color: dev.color, look: dev.look ? { ...dev.look } : null, ...(dev.area ? { area: { ...dev.area } } : {}) });
     if (dev.type === 'laptop') out.wifi = copy(dev.wifi);
@@ -658,6 +665,7 @@
       this.computeStandby();
       this.computeRouting();
       this.computeV6();
+      this.watchPorts();
     }
 
     nextName(type, model) {
@@ -991,20 +999,20 @@
     /** IP ทั้งหมดของอุปกรณ์ (PC มี 1 ค่า, Router มีได้พอร์ตละ 1 ค่า) */
     ipsOf(dev) {
       if (isHost(dev)) return dev.ip ? [dev.ip] : [];
-      if (isRouter(dev)) return this.ifaces(dev).filter((x) => x.ip).map((x) => x.ip);
+      if (hasStack(dev)) return this.ifaces(dev).filter((x) => x.ip).map((x) => x.ip);
       return [];
     }
 
     /** IP ที่อุปกรณ์จองไว้นอกจาก IP ของพอร์ต: IP ร่วมของ Gateway สำรอง, NAT แบบ Static และ IP ที่ DHCP จองให้เครื่องอื่น */
     spareIps(dev) {
       if (dev.services) return dev.services.dhcp.reserved.map((x) => x.ip);
-      if (!isRouter(dev)) return [];
+      if (!hasStack(dev)) return [];
       return [...this.ifaces(dev).filter((x) => x.standby).map((x) => x.standby.ip), ...dev.natStatic.map((x) => x.outside)].filter(Boolean);
     }
 
     /** IP ที่อุปกรณ์นี้ต้องรับเอง รวม IP ร่วมที่กำลังดูแลอยู่ */
     ownIps(dev) {
-      return isRouter(dev) ? this.ifaces(dev).flatMap((x) => [x.ip, x.vip]).filter(Boolean) : this.ipsOf(dev);
+      return hasStack(dev) ? this.ifaces(dev).flatMap((x) => [x.ip, x.vip]).filter(Boolean) : this.ipsOf(dev);
     }
 
     /** IP ภายนอกที่ Router ใช้ทำ NAT แบบ Static หรือ Pool จึงต้องตอบ ARP แทน */
@@ -1029,7 +1037,7 @@
     ifaces(dev) {
       if (dev.type === 'switch') {
         // SVI ไม่ผูกกับพอร์ตใด (port -1) และใช้งานได้เมื่อมีพอร์ตของ VLAN นั้นทำงานอยู่
-        return !dev.layer3 ? [] : dev.svis.map((x) => ({
+        return dev.svis.map((x) => ({
           port: -1,
           vlan: x.vlan,
           svi: true,
@@ -1071,7 +1079,7 @@
 
     /** หาอุปกรณ์อื่นที่ใช้ IP นี้อยู่ */
     ownerOfIp(ip, exceptId) {
-      return [...this.devices.values()].find((d) => d.id !== exceptId && (this.ipsOf(d).includes(ip) || (isRouter(d) && this.spareIps(d).includes(ip)))) || null;
+      return [...this.devices.values()].find((d) => d.id !== exceptId && (this.ipsOf(d).includes(ip) || (hasStack(d) && this.spareIps(d).includes(ip)))) || null;
     }
 
     /**
@@ -1085,11 +1093,12 @@
       for (const iface of ifaces) {
         table.push({ kind: 'connected', dest: networkOf(iface.ip, iface.mask), mask: iface.mask, via: '', iface, active: Boolean(iface.link) });
       }
-      dev.routes.forEach((route, routeIndex) => {
+      const plain = dev.type === 'switch' && !dev.layer3; // Switch ธรรมดามีแค่ Default Gateway เหมือน PC
+      (plain ? (parseIp(dev.gateway) !== null ? [{ dest: ANY_IP, mask: ANY_IP, via: dev.gateway }] : []) : dev.routes).forEach((route, routeIndex) => {
         const iface = ifaces.find((x) => x.link && sameSubnet(x.ip, route.via, x.mask)) || null;
         table.push({ kind: 'static', ...route, routeIndex, iface, active: Boolean(iface) });
       });
-      for (const route of dev.learned) {
+      for (const route of plain ? [] : dev.learned) {
         const iface = ifaces.find((x) => x.key === route.key) || null;
         table.push({ ...route, iface, active: Boolean(iface && iface.link) });
       }
@@ -1498,6 +1507,7 @@
       this.devices.clear();
       this.links.clear();
       this.standby.clear();
+      this.loading = true; // เปิดแล็บไม่ใช่เหตุการณ์ จึงไม่จดบันทึกว่าพอร์ตขึ้น
       for (const d of json.devices) {
         if (!DEVICE_TYPES[d.type]) continue;
         const dev = this.addDeviceSilent(d);
@@ -1511,6 +1521,8 @@
         }
       }
       this.standby.clear(); // เปิดแล็บ = ทุกเครื่องเริ่มพร้อมกัน ตัวหลักจึงเลือกจาก Priority ไม่ใช่ลำดับที่สายถูกต่อ
+      this.refresh();
+      this.loading = false;
       this.emit('change', { what: 'load' });
     }
 
@@ -1680,6 +1692,7 @@
       return `${name} ${f.routing.op === 'summary' ? 'Summary LSA' : 'LSA'}${area} ของ ${f.routing.origin} (${f.routing.routes.length} วง)`;
     }
     if (f.kind === 'CDP' || f.kind === 'LLDP') return NL.L2.describe(f);
+    if (NL.Mgmt.KINDS[f.kind]) return NL.Mgmt.describe(f);
     if (f.kind === 'BGP') return `BGP Update จาก AS ${f.routing.as} (${f.routing.routes.length} วง)`;
     return f.kind;
   }
@@ -1693,6 +1706,7 @@
   function flowId(f) {
     if (f.icmp) return f.icmp.pingId;
     if (f.kind === 'DNS') return f.dns.id;
+    if (f.mg) return f.mg.id;
     if (f.tcp) return f.tcp.id;
     return null;
   }
@@ -1710,6 +1724,7 @@
     if (f.kind === 'DHCP') return ['offer', 'ack', 'nak'].includes(f.dhcp.op);
     if (f.kind === 'DHCPV6') return ['advertise', 'reply'].includes(f.dhcp6.op);
     if (f.tcp) return f.tcp.dir === 'in';
+    if (f.mg) return f.mg.op === 'reply';
     return Boolean(f.dns && f.dns.op === 'response');
   }
 
@@ -1719,7 +1734,7 @@
 
   /** ตัดส่วนหัวชั้น 2 ออก เหลือแพ็กเก็ตที่ Router แก้และส่งต่อได้ */
   function packetOf(f) {
-    return JSON.parse(JSON.stringify({ kind: f.kind, ip: f.ip, icmp: f.icmp, dns: f.dns, dhcp: f.dhcp, tcp: f.tcp, tls: f.tls, http: f.http, dhcp6: f.dhcp6, esp: f.esp }));
+    return JSON.parse(JSON.stringify({ kind: f.kind, ip: f.ip, icmp: f.icmp, dns: f.dns, dhcp: f.dhcp, tcp: f.tcp, tls: f.tls, http: f.http, dhcp6: f.dhcp6, esp: f.esp, mg: f.mg, ssh: f.ssh, telnet: f.telnet }));
   }
 
   /** แพ็กเก็ตนี้ใช้ที่อยู่ IPv6 หรือไม่ */
@@ -2011,10 +2026,10 @@
       }
       const fake = this.inspectFrame(dev, port, vlan, frame);
       if (fake) return { action: 'drop', note: [...notes, fake].join(' • ') };
-      const svi = dev.layer3 ? this.net.ifaces(dev).find((x) => x.vlan === vlan) : null;
+      const svi = hasStack(dev) ? this.net.ifaces(dev).find((x) => x.vlan === vlan) : null;
       if (svi && (frame.dst === svi.mac || frame.dst === svi.vmac)) {
         const routed = this.routerReceive(dev, -1, frame, svi);
-        return { action: routed.action, note: [...notes, `ส่งถึง ${svi.name} ของ Switch นี้ จึงทำงานแบบ Layer 3`, routed.note].join(' • ') };
+        return { action: routed.action, note: [...notes, `ส่งถึง ${svi.name} ของ Switch นี้${dev.layer3 ? ' จึงทำงานแบบ Layer 3' : ''}`, routed.note].join(' • ') };
       }
       const entry = isMulticast(frame.dst) ? null : dev.macTable.get(vlan + '|' + frame.dst);
       if (entry && entry.port === from) {
@@ -2073,8 +2088,8 @@
     /** SVI ต้องรับเฟรมที่กระจายทั้ง VLAN นี้ด้วยหรือไม่ */
     sviWants(dev, svi, frame) {
       if (frame.kind === 'ARP') return frame.arp.targetIp === svi.ip || frame.arp.targetIp === svi.vip;
-      if (frame.kind === 'DHCP') return Boolean(svi.helper && !frame.dhcp.giaddr && ['discover', 'request'].includes(frame.dhcp.op));
-      return Boolean(frame.routing && !isV6(frame) && dev.routing === frame.kind.toLowerCase());
+      if (frame.kind === 'DHCP') return Boolean(dev.layer3 && svi.helper && !frame.dhcp.giaddr && ['discover', 'request'].includes(frame.dhcp.op));
+      return Boolean(frame.routing && dev.layer3 && !isV6(frame) && dev.routing === frame.kind.toLowerCase());
     }
 
     /** DHCP Snooping และ ARP Inspection: คืนเหตุผลที่ทิ้งเฟรม หรือ '' ถ้าผ่าน */
@@ -2215,6 +2230,7 @@
         return { action: 'drop', note: `IP ปลายทาง ${frame.ip.dst} ไม่ใช่ของเครื่องนี้ จึงทิ้งแพ็กเก็ต` };
       }
       if (frame.kind === 'DNS') return this.dnsReceive(dev, frame);
+      if (frame.mg) return this.manageReceive(dev, frame);
       if (frame.tcp) return this.tcpReceive(dev, frame);
       if (frame.kind === 'ICMP') {
         if (frame.icmp.type === 'echo-request') {
@@ -2485,7 +2501,7 @@
     /* ---------- TCP และเว็บ ---------- */
     /** สร้างแพ็กเก็ต TCP  flags เช่น SYN, SYN-ACK  len คือจำนวนไบต์ของข้อมูลที่แนบไป */
     tcpPacket(src, dst, tcp, data) {
-      const kind = data && data.tls ? 'TLS' : data ? 'HTTP' : 'TCP';
+      const kind = !data ? 'TCP' : data.tls ? 'TLS' : data.ssh ? 'SSH' : data.telnet ? 'TELNET' : 'HTTP';
       return { kind, ip: { src, dst, ttl: DEFAULT_TTL }, tcp: { len: 0, ...tcp }, ...data };
     }
 
@@ -2508,6 +2524,7 @@
         }[q.flags];
         if (frame.tls && frame.tls.op === 'server-hello') return { action: 'accept', note: `ได้ใบรับรองของ ${frame.tls.cert || '(ไม่มีชื่อ)'} ขั้นต่อไปตรวจว่าตรงกับชื่อเว็บที่เรียกหรือไม่` };
         if (frame.tls) return { action: 'accept', note: 'ถอดรหัสด้วยกุญแจที่ตกลงกันไว้ ได้หน้าเว็บแล้ว' };
+        if (frame.ssh || frame.telnet) return { action: 'accept', note: frame.ssh ? 'ได้คำตอบที่เข้ารหัสไว้' : 'ได้คำตอบเป็นข้อความธรรมดา' };
         return { action: 'accept', note: frame.http ? 'ได้รับหน้าเว็บแล้ว' : note };
       }
       const six = isV6(frame);
@@ -2515,7 +2532,7 @@
       if (!route) return { action: 'drop', note: `ไม่รู้เส้นทางกลับไปหา ${frame.ip.src} ให้ตั้ง Default Gateway` };
       const key = dev.id + '|' + q.id;
       const conn = this.conns.get(key);
-      const service = this.webService(dev, q.server);
+      const service = this.webService(dev, q.server) || this.manageService(dev, q.server);
       const open = Boolean(service);
       // SYN และ FIN กินหมายเลขลำดับ 1 หมายเลขแม้ไม่มีข้อมูล
       const next = q.seq + q.len + (q.flags === 'SYN' || q.flags.startsWith('FIN') ? 1 : 0);
@@ -2528,7 +2545,7 @@
         else this.sendPacket(dev, route, packet);
         return { action: 'accept', note: again ? `เคยได้รับชุดนี้แล้ว (Sequence ${q.seq}) แสดงว่าคำตอบเดิมหายระหว่างทาง จึงตอบแบบเดิมอีกครั้ง` : note };
       };
-      const move = (step) => this.remember(this.conns, key, { state: step, next: Math.max(next, conn ? conn.next : 0) });
+      const move = (step) => this.remember(this.conns, key, { ...conn, state: step, next: Math.max(next, conn ? conn.next : 0) });
       if (q.flags === 'SYN') {
         if (!open) return answer('RST-ACK', `ไม่มีบริการเปิดอยู่ที่พอร์ต ${q.server} จึงตอบ RST เพื่อปฏิเสธ`);
         move(conn ? conn.state : 'syn');
@@ -2546,6 +2563,11 @@
       if (!conn || !open) {
         this.conns.delete(key);
         return answer('RST-ACK', 'ไม่มีการเชื่อมต่อนี้ จึงตอบ RST');
+      }
+      if (q.len && ['ssh', 'telnet', 'sftp'].includes(service)) {
+        move('open');
+        const live = this.conns.get(key);
+        return this.manageData(dev, frame, live, again, answer);
       }
       if (q.len) {
         if ((service === 'https') !== Boolean(frame.tls)) {
@@ -2587,15 +2609,48 @@
         const { title, cert } = dev.services.web;
         return (secure && badCert(cert)) || { ok: true, ip, title, resent: 0 };
       }
-      const linked = this.net.isUp(dev.ports[0]);
+      const link = await this.tcpConnect(dev, ip, port);
+      if (link.error) return link;
+      const len = 24 + String(target).length;
+      if (secure) {
+        const { error, reply, refused: no } = await link.exchange({ tls: { op: 'client-hello', name: host } }, 200);
+        if (error) return { error: no ? `${ip} ไม่ได้ให้บริการ HTTPS ที่พอร์ต ${port}` : error, resent: link.resent() };
+        const wrong = badCert(reply.tls && reply.tls.cert);
+        if (wrong) {
+          link.close();
+          return wrong;
+        }
+      }
+      const request = { op: 'request' };
+      const { error, reply } = await link.exchange(secure ? { tls: { op: 'data', sealed: request } } : { http: request }, len);
+      if (error) return { error, resent: link.resent() };
+      const page = secure ? reply.tls && reply.tls.sealed : reply.http;
+      const total = link.resent();
+      link.close(); // ได้หน้าเว็บแล้ว ปิดการเชื่อมต่อต่อเบื้องหลัง
+      return page ? { ok: true, ip, title: page.title, resent: total } : refused;
+    }
+
+    /**
+     * เปิดการเชื่อมต่อ TCP ให้ครบ 3 ขั้น คืน {exchange(data, len, ticks), close(), resent()} หรือ {error, resent}
+     * exchange ส่งข้อมูลแล้วรอคำตอบ คืน {reply} หรือ {error, refused}  ticks = เวลารอก่อนส่งซ้ำ เมื่อปลายทางต้องใช้เวลาทำงาน
+     */
+    async tcpConnect(dev, ip, port) {
+      const gen = this.generation;
+      const cancelled = { error: 'ยกเลิก (รีเซ็ตการจำลอง)' };
+      const refused = { error: `${ip} ปฏิเสธการเชื่อมต่อพอร์ต ${port}`, refused: true };
+      const six = ip.includes(':');
+      if (!six && isHost(dev) && !dev.ip) return { error: 'เครื่องนี้ยังไม่มี IP' };
+      if (!six && this.net.ownIps(dev).includes(ip)) return { error: `${ip} เป็นของเครื่องนี้เอง` };
+      const linked = dev.ports.some((p) => this.net.isUp(p));
       const route = linked ? (six ? this.net.route6(dev, ip) : this.net.routeTo(dev, ip)) : null;
       if (!route) return { error: 'ไม่มีเส้นทางไปหาปลายทาง ตรวจสายและ Default Gateway' };
-      const mac = six ? await this.resolveNdp(dev, route, route.nextHop, route.src) : await this.resolveArp(dev, route.nextHop, route.port);
+      const mac = six ? await this.resolveNdp(dev, route, route.nextHop, route.src) : await this.resolveArp(dev, route.nextHop, route.port, route.iface);
       if (gen !== this.generation) return cancelled;
       if (!mac) return { error: `หา ${route.nextHop} ในวงนี้ไม่พบ` };
 
       const base = { id: randomId(), dir: 'out', client: 49152 + Math.floor(Math.random() * 16384), server: port };
-      const from = six ? route.src : dev.ip;
+      const from = six ? route.src : route.iface ? route.iface.ip : dev.ip;
+      if (route.iface && dev.flows) this.remember(dev.flows, base.id, route.iface.key); // ACL ต้องรู้ว่า Router เป็นผู้เริ่มเอง
       let resent = 0;
       const send = (tcp, data, delay) => {
         const packet = this.tcpPacket(from, ip, { ...base, ...tcp }, data);
@@ -2603,13 +2658,13 @@
         else this.sendPacket(dev, route, packet, null, delay);
       };
       /** ส่งแล้วรอคำตอบ ถ้าเงียบให้ส่งชุดเดิมซ้ำ คืนเฟรมคำตอบ หรือ null เมื่อครบจำนวนครั้ง */
-      const deliver = async (tcp, data, delay) => {
+      const deliver = async (tcp, data, delay, ticks) => {
         const next = tcp.seq + (tcp.len || 0) + (tcp.len ? 0 : 1);
         for (let n = 0; n < TCP_TRIES && this.net.devices.has(dev.id); n++) {
           const waiting = this.waitFor(
             dev,
             (f) => (f.tcp && f.tcp.id === base.id && f.tcp.dir === 'in' && (f.tcp.ack >= next || f.tcp.flags.startsWith('RST'))) || (f.icmp && f.icmp.pingId === base.id),
-            RESEND_TICKS * 2 ** n
+            (ticks || RESEND_TICKS) * 2 ** n
           );
           if (n) resent++;
           send(n ? { ...tcp, retry: n } : tcp, data, n ? 1 : delay);
@@ -2623,45 +2678,32 @@
         if (reply.icmp) return { error: `${reply.ip.src} แจ้งว่า ${ICMP_NAMES[reply.icmp.type]}`, resent };
         return reply.tcp.flags.startsWith('RST') ? refused : null;
       };
-      const close = async () => {
-        const reply = await deliver({ flags: 'FIN-ACK', seq, ack });
-        if (reply && reply.tcp && reply.tcp.flags === 'FIN-ACK') send({ flags: 'ACK', seq: seq + 1, ack: ack + 1 });
-      };
 
       let seq = 1;
       let ack = 1;
-      let reply = await deliver({ flags: 'SYN', seq: 0, ack: 0 });
+      const opened = await deliver({ flags: 'SYN', seq: 0, ack: 0 });
       if (gen !== this.generation) return cancelled;
-      if (problem(reply)) return problem(reply);
-
-      const exchange = async (data, len, delay) => {
-        reply = await deliver({ flags: 'PSH-ACK', seq, ack, len }, data, delay);
-        if (gen !== this.generation) return cancelled;
-        if (problem(reply)) return problem(reply);
-        seq += len;
-        ack += reply.tcp.len;
-        return null;
-      };
-      const len = 24 + String(target).length;
+      if (problem(opened)) return problem(opened);
       send({ flags: 'ACK', seq, ack });
       let delay = 2; // เว้น 1 tick ให้เห็น ACK แยกจากคำขอ
-      if (secure) {
-        const failed = await exchange({ tls: { op: 'client-hello', name: host } }, 200, delay);
-        if (failed) return failed === refused ? { error: `${ip} ไม่ได้ให้บริการ HTTPS ที่พอร์ต ${port}` } : failed;
-        const wrong = badCert(reply.tls && reply.tls.cert);
-        if (wrong) {
-          close();
-          return wrong;
-        }
-        delay = 1;
-      }
-      const request = { op: 'request' };
-      const failed = await exchange(secure ? { tls: { op: 'data', sealed: request } } : { http: request }, len, delay);
-      if (failed) return failed;
-      const page = secure ? reply.tls && reply.tls.sealed : reply.http;
-      const total = resent;
-      close(); // ได้หน้าเว็บแล้ว ปิดการเชื่อมต่อต่อเบื้องหลัง
-      return page ? { ok: true, ip, title: page.title, resent: total } : refused;
+      return {
+        resent: () => resent,
+        exchange: async (data, len, ticks) => {
+          if (gen !== this.generation) return cancelled;
+          const reply = await deliver({ flags: 'PSH-ACK', seq, ack, len }, data, delay, ticks);
+          delay = 1;
+          if (gen !== this.generation) return cancelled;
+          if (problem(reply)) return problem(reply);
+          seq += len;
+          ack += reply.tcp.len;
+          return { reply };
+        },
+        close: async () => {
+          if (gen !== this.generation) return;
+          const reply = await deliver({ flags: 'FIN-ACK', seq, ack });
+          if (reply && reply.tcp && reply.tcp.flags === 'FIN-ACK') send({ flags: 'ACK', seq: seq + 1, ack: ack + 1 });
+        },
+      };
     }
 
     /* ---------- Router ---------- */
@@ -2737,6 +2779,7 @@
         // Port Forwarding: คนนอกเรียกเข้ามาที่ IP ภายนอก
         const outPort = packet.tcp.server;
         const rule = dev.forwards.find((x) => x.outPort === outPort);
+        if (!rule && this.manageService(dev, outPort)) return this.routerOwnPacket(dev, frame); // เข้ามาดูแล Router ตัวนี้เอง
         if (!rule) return { action: 'drop', note: `ไม่มีกฎ Port Forwarding ของพอร์ต ${outPort} จึงไม่รู้ว่าจะส่งให้เครื่องไหนข้างใน` };
         this.remember(dev.nat, id, { proto: 'TCP', inside: rule.ip, inPort: rule.inPort, outside: port.ip, outPort, dst: packet.ip.src });
         this.emit('tables', { devId: dev.id });
@@ -2749,6 +2792,7 @@
       if (this.net.ownIps(dev).includes(packet.ip.dst)) return this.routerOwnPacket(dev, frame);
 
       // แพ็กเก็ตที่ต้องส่งต่อ
+      if (!isRouter(dev)) return { action: 'drop', note: 'Switch นี้มี IP ไว้ดูแลเครื่องเท่านั้น ยังไม่ได้เปิด Layer 3 (ip routing) จึงไม่ส่งต่อข้ามวง' };
       if (packet.ip.ttl <= 1) {
         this.sendIcmpError(dev, frame, 'time-exceeded', port.ip);
         return { action: 'drop', note: 'TTL เหลือ 0 จึงทิ้งแพ็กเก็ต และแจ้ง Time Exceeded กลับไปหาต้นทาง' };
@@ -2987,6 +3031,8 @@
         this.transmit(dev, iface.port, { ...packet, vlan: iface.vlan || undefined, src: iface.mac, dst: packet.dhcp.chaddr, hops: 0 });
         return { action: 'forward', note: `DHCP Relay ส่งคำตอบจาก Server ต่อให้เครื่องลูกทางพอร์ต ${iface.name}` };
       }
+      if (frame.mg) return this.manageReceive(dev, frame);
+      if (frame.tcp) return this.tcpReceive(dev, frame);
       if (frame.kind !== 'ICMP') return { action: 'drop', note: 'Router ไม่ได้เปิดบริการนี้' };
       if (frame.icmp.type !== 'echo-request') {
         this.resolveWaits(dev, frame);
@@ -3013,7 +3059,7 @@
 
     /** กฎเว็บครอบ TCP ที่เปิดและปิดการเชื่อมต่อด้วย แยก HTTPS ด้วยพอร์ต 443 */
     aclKind(frame) {
-      if (frame.tcp) return frame.tcp.server === HTTPS_PORT ? 'https' : 'http';
+      if (frame.tcp) return { [HTTPS_PORT]: 'https', [NL.Mgmt.PORT.ssh]: 'ssh', [NL.Mgmt.PORT.telnet]: 'telnet' }[frame.tcp.server] || 'http';
       if (frame.kind === 'DHCPV6') return 'dhcp';
       return frame.kind.toLowerCase();
     }
@@ -3274,6 +3320,7 @@
   NL.describeFrame = describeFrame;
   NL.isHost = isHost;
   NL.isRouter = isRouter;
+  NL.hasStack = hasStack;
   NL.exportDevice = exportDevice;
   NL.parseVlans = parseVlans;
   NL.formatVlans = formatVlans;

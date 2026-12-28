@@ -107,6 +107,46 @@
       return true;
     }
 
+    /** เข้าเครื่องนี้ด้วย SSH หรือ Telnet จริงในสำเนา คืนระดับสิทธิ์ หรือ 0 ถ้าเข้าไม่ได้ */
+    async login(from, ip, proto, user, pass) {
+      const a = this.find(from);
+      if (!a) return 0;
+      const link = await this.sim.openManage(a, ip, NL.Mgmt.PORT[proto]);
+      if (link.error) return 0;
+      const auth = await link.send({ op: 'auth', user, pass }, 1000);
+      if (!auth.error) await link.close();
+      return auth.ok ? auth.level : 0;
+    }
+
+    /** พอร์ตนี้ของเครื่องไม่เปิดให้เข้าเลย ทั้งที่เครื่องยังไปถึงได้ */
+    async refuses(from, ip, proto) {
+      const a = this.find(from);
+      return Boolean(a && (await this.pings(from, ip)) && (await this.sim.openManage(a, ip, NL.Mgmt.PORT[proto])).error);
+    }
+
+    /** บันทึกของเครื่องนี้ไปถึง Server จริง  trap = ดูว่า SNMP Trap ไปถึงด้วย */
+    async logsReach(id, serverId, trap) {
+      const [dev, sv] = [this.find(id), this.find(serverId)];
+      if (!dev || !dev.mgmt || !sv || !sv.inbox) return false;
+      const text = 'check' + Math.random();
+      NL.Mgmt.log(this.net, dev, 4, text, true);
+      this.sim.flushLogs();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await this.settle();
+      return sv.inbox.some((x) => x.text === text && x.kind === (trap ? 'Trap' : 'Syslog'));
+    }
+
+    /** เทียบเวลากับ Server ได้จริง */
+    async timed(id) {
+      const dev = this.find(id);
+      return Boolean(dev && dev.mgmt && (await this.sim.syncClock(dev)));
+    }
+
+    async snmp(from, ip, verb, community, name, value) {
+      const a = this.find(from);
+      return a ? this.sim.snmp(a, ip, verb, community, name, value) : { error: 'ไม่พบเครื่อง' };
+    }
+
     saved(id) {
       const dev = this.find(id);
       return Boolean(dev && dev.startup !== undefined && NL.Cli.savedState(dev) === 'saved');
@@ -1099,6 +1139,135 @@
         ['Router0 เห็น Switch0 ด้วย LLDP', (c) => Boolean(c.find('r0')) && c.net.nearby(c.find('r0'), 'lldp').some((x) => x.dev.id === 'sw0')],
         ['ISP ไม่เห็น Router0 ทั้งทาง CDP และ LLDP', (c) => Boolean(c.find('isp')) && c.find('isp').cdp && c.find('isp').lldp && ['cdp', 'lldp'].every((x) => !c.net.nearby(c.find('isp'), x).length)],
         ['สายไป ISP ยังใช้งานได้ และ PC0 Ping ไป 192.168.1.254 ได้', (c) => Boolean(c.net.peer('isp', 0)) && c.net.isUp(c.find('isp').ports[0]) && c.reach('pc0', '192.168.1.254')],
+      ],
+    },
+    {
+      id: 'secure-remote',
+      title: 'เลิกใช้ Telnet แล้วเข้าด้วย SSH',
+      goal: 'ตอนนี้ Router0 ให้เข้าด้วย Telnet ใครดักฟังก็เห็นรหัส เปลี่ยนให้เข้าได้เฉพาะ SSH ด้วยผู้ใช้ admin รหัส lab123 สิทธิ์ระดับ 15',
+      hints: ['ที่ AdminPC ลองพิมพ์ telnet 192.168.2.254 (รหัส cisco) แล้วเปิดดูแพ็กเก็ต Telnet จะเห็นรหัส', 'ดับเบิลคลิก Router0 แท็บดูแลเครื่อง เพิ่มผู้ใช้ก่อน แล้วไปหน้าเข้าจากเครื่องอื่น ตั้งชื่อโดเมน สร้างกุญแจ เลือก SSH และตรวจด้วยผู้ใช้ในเครื่อง', 'หรือใช้คำสั่ง username admin privilege 15 secret lab123, ip domain-name lab.local, crypto key generate rsa, line vty 0 4, login local, transport input ssh'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'AdminPC', -250, 60, '192.168.1.1', '192.168.1.254'),
+          box('router', 'r1', 'Router1', -60, -80, { ports: [lan('192.168.1.254'), lan('192.168.2.1')] }),
+          box('router', 'r0', 'Router0', 180, -80, { ports: [lan('192.168.2.254')], routes: [{ dest: '192.168.1.0', mask: MASK, via: '192.168.2.1' }], mgmt: { transport: 'telnet', password: 'cisco' } }),
+        ],
+        links: [wire('pc0', 0, 'r1', 0), wire('r1', 1, 'r0', 0)],
+      }),
+      tasks: [
+        ['AdminPC เข้า Router0 ด้วย SSH ผู้ใช้ admin ได้ และมีสิทธิ์ระดับ 15', async (c) => (await c.login('pc0', '192.168.2.254', 'ssh', 'admin', 'lab123')) === 15],
+        ['Telnet เข้า Router0 ไม่ได้แล้ว', (c) => c.refuses('pc0', '192.168.2.254', 'telnet')],
+      ],
+    },
+    {
+      id: 'switch-manage',
+      title: 'ตั้ง IP ให้ Switch เพื่อดูแล',
+      goal: 'Switch0 อยู่คนละวงกับ AdminPC และยังไม่มี IP ตั้ง IP 192.168.1.2/24 ที่ VLAN 1 พร้อม Default Gateway แล้วเปิด SSH ให้ผู้ใช้ admin รหัส lab123 โดยไม่ต้องเปิด Layer 3',
+      hints: ['ดับเบิลคลิก Switch0 แท็บเพิ่มเติม เลือก Layer 3 ใส่ VLAN 1 และ IP แต่ไม่ต้องติ๊กเปิด Layer 3', 'Switch ต้องมี Default Gateway 192.168.1.254 เหมือน PC ไม่งั้นตอบกลับข้ามวงไม่ได้ ตั้งที่แท็บดูแลเครื่อง หน้าเข้าจากเครื่องอื่น', 'SSH ต้องมีผู้ใช้ ชื่อโดเมน และกุญแจครบ'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -290, 80, '192.168.1.1', '192.168.1.254'), box('switch', 'sw0', 'Switch0', -110, -60), box('router', 'r0', 'Router0', 110, -60, { ports: [lan('192.168.1.254'), lan('192.168.9.254')] }),
+          pc('pc1', 'AdminPC', 290, 80, '192.168.9.1', '192.168.9.254'),
+        ],
+        links: [wire('pc0', 0, 'sw0', 0), wire('sw0', 7, 'r0', 0), wire('r0', 1, 'pc1', 0)],
+      }),
+      tasks: [
+        ['AdminPC Ping ไป 192.168.1.2 ได้', (c) => Boolean(c.find('sw0')) && c.net.ipsOf(c.find('sw0')).includes('192.168.1.2') && c.pings('pc1', '192.168.1.2')],
+        ['AdminPC เข้า Switch0 ด้วย SSH ผู้ใช้ admin ได้', async (c) => (await c.login('pc1', '192.168.1.2', 'ssh', 'admin', 'lab123')) > 0],
+        ['Switch0 ไม่ได้เปิด Layer 3', (c) => Boolean(c.find('sw0')) && !c.find('sw0').layer3],
+      ],
+    },
+    {
+      id: 'aaa-server',
+      title: 'ผู้ใช้กลางด้วย RADIUS',
+      goal: 'ให้ Router0 ถามรหัสจาก AAAServer (กุญแจร่วม lab-key มีผู้ใช้ somsri รหัส lab456) และถ้า Server ดับต้องยังเข้าด้วยผู้ใช้ในเครื่อง rescue รหัส lab789 ได้',
+      hints: ['ดับเบิลคลิก Router0 แท็บดูแลเครื่อง หน้าเข้าจากเครื่องอื่น เลือกตรวจผู้ใช้ด้วย AAA Server แล้วใส่ IP กับกุญแจร่วม', 'กุญแจร่วมต้องตรงกันทุกตัวอักษร ถ้าไม่ตรง Server จะเงียบเหมือนดับไปแล้ว', 'เพิ่มผู้ใช้ rescue ในเครื่อง และเลือก ถ้า Server ไม่ตอบ ใช้ผู้ใช้ในเครื่อง'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'AdminPC', -260, 70, '192.168.1.1', '192.168.1.254'),
+          box('router', 'r0', 'Router0', 0, -70, { ports: [lan('192.168.1.254'), lan('192.168.2.254')], mgmt: { transport: 'ssh', domain: 'lab.local', key: true, login: 'local', users: [{ name: 'admin', secret: 'lab123', level: 15 }], aaa: { proto: 'radius', fallback: false } } }),
+          server('sv0', 'AAAServer', 260, 70, '192.168.2.10', '192.168.2.254', { services: { aaa: { on: true, key: 'lab-key', users: [{ name: 'somsri', secret: 'lab456', level: 15 }] } } }),
+        ],
+        links: [wire('pc0', 0, 'r0', 0), wire('r0', 1, 'sv0', 0)],
+      }),
+      tasks: [
+        ['somsri เข้า Router0 ด้วย SSH ได้ ทั้งที่ไม่มีชื่อในเครื่อง', async (c) => Boolean(c.find('r0')) && !c.find('r0').mgmt.users.some((x) => x.name === 'somsri') && (await c.login('pc0', '192.168.1.254', 'ssh', 'somsri', 'lab456')) > 0],
+        ['ขณะ AAAServer ทำงาน rescue เข้าไม่ได้', async (c) => {
+          const sv = c.find('sv0');
+          return Boolean(sv) && sv.services.aaa.on && Boolean(c.find('r0')) && c.find('r0').mgmt.login === 'aaa' && (await c.login('pc0', '192.168.1.254', 'ssh', 'rescue', 'lab789')) === 0;
+        }],
+        ['เมื่อ AAAServer ดับ rescue เข้าได้', async (c) => {
+          const sv = c.find('sv0');
+          if (!sv || !c.find('r0') || c.find('r0').mgmt.login !== 'aaa') return false;
+          sv.services.aaa.on = false;
+          return (await c.login('pc0', '192.168.1.254', 'ssh', 'rescue', 'lab789')) > 0;
+        }],
+      ],
+    },
+    {
+      id: 'syslog-ntp',
+      title: 'รวมบันทึกและเทียบเวลา',
+      goal: 'ให้ Router0 และ Switch0 ส่งบันทึกไป LogServer (192.168.2.10) และเทียบเวลากับเครื่องเดียวกัน เพื่อให้เรียงเหตุการณ์ข้ามเครื่องได้',
+      hints: ['ที่ LogServer แท็บดูแลเครือข่าย หน้าบันทึกและเวลา ต้องเปิดทั้งรับบันทึกและ NTP', 'ที่ Router0 และ Switch0 แท็บดูแลเครื่อง หน้า Syslog NTP SNMP ใส่ 192.168.2.10 ทั้งสองช่อง หรือใช้คำสั่ง logging host และ ntp server', 'ลองปิดแล้วเปิดพอร์ตที่ว่าง แล้วดูบันทึกใน LogServer'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -290, 80, '192.168.1.1', '192.168.1.254'), box('switch', 'sw0', 'Switch0', -110, -60, { svis: [{ vlan: 1, ip: '192.168.1.2', mask: MASK }], gateway: '192.168.1.254' }),
+          box('router', 'r0', 'Router0', 110, -60, { ports: [lan('192.168.1.254'), lan('192.168.2.254')] }), server('sv0', 'LogServer', 290, 80, '192.168.2.10', '192.168.2.254'),
+        ],
+        links: [wire('pc0', 0, 'sw0', 0), wire('sw0', 7, 'r0', 0), wire('r0', 1, 'sv0', 0)],
+      }),
+      tasks: [
+        ['บันทึกของ Router0 ไปถึง LogServer', (c) => c.logsReach('r0', 'sv0')],
+        ['บันทึกของ Switch0 ไปถึง LogServer', (c) => c.logsReach('sw0', 'sv0')],
+        ['ทั้งสองเครื่องเทียบเวลากับ LogServer ได้', async (c) => (await c.timed('r0')) && c.timed('sw0')],
+      ],
+    },
+    {
+      id: 'snmp-monitor',
+      title: 'เฝ้าดูด้วย SNMP',
+      goal: 'ให้ NMS ถามสถานะพอร์ตของ Router0 ด้วย Community ชื่อ lab-read ได้แต่แก้ค่าไม่ได้ เลิกใช้ public และให้ Router0 แจ้งเหตุด้วย Trap ไปที่ NMS',
+      hints: ['ที่ NMS ลองพิมพ์ snmpwalk 192.168.1.254 public จะเห็นว่าใครก็อ่านได้ และ snmpset แก้ค่าได้ด้วย', 'ที่ Router0 แท็บดูแลเครื่อง หน้า Syslog NTP SNMP ใส่ lab-read ในช่องอ่านอย่างเดียว และเว้นช่องอ่านและแก้', 'ผู้รับ Trap คือ 192.168.1.10 และ NMS ต้องเปิดรับบันทึกไว้'],
+      lab: () => ({
+        devices: [
+          server('sv0', 'NMS', -200, 70, '192.168.1.10', '192.168.1.254', { services: { syslog: { on: true } } }),
+          box('router', 'r0', 'Router0', 0, -70, { ports: [lan('192.168.1.254'), lan('192.168.2.254')], mgmt: { snmpRw: 'public' } }), pc('pc0', 'PC0', 200, 70, '192.168.2.1', '192.168.2.254'),
+        ],
+        links: [wire('sv0', 0, 'r0', 0), wire('r0', 1, 'pc0', 0)],
+      }),
+      tasks: [
+        ['NMS อ่านสถานะพอร์ตด้วย lab-read ได้', async (c) => Boolean((await c.snmp('sv0', '192.168.1.254', 'walk', 'lab-read', 'ifOperStatus')).values)],
+        ['lab-read แก้ค่าไม่ได้', async (c) => /noAccess/.test((await c.snmp('sv0', '192.168.1.254', 'set', 'lab-read', 'sysName.0', 'Test')).error || '')],
+        ['public ใช้ไม่ได้แล้ว', async (c) => (await c.pings('sv0', '192.168.1.254')) && Boolean((await c.snmp('sv0', '192.168.1.254', 'get', 'public', 'sysName')).error)],
+        ['Trap ของ Router0 ไปถึง NMS', (c) => c.logsReach('r0', 'sv0', true)],
+      ],
+    },
+    {
+      id: 'config-backup',
+      title: 'เก็บและกู้ Config ด้วย TFTP',
+      goal: 'เก็บ Config ของ Router0 ไว้ที่ FileServer ชื่อไฟล์ r0.cfg แล้วกู้ Switch0 ที่เพิ่งเปลี่ยนเครื่องใหม่จากไฟล์ sw0.cfg ที่เก็บไว้ก่อนหน้า',
+      hints: ['ที่ Router0 โหมด enable พิมพ์ copy running-config tftp://192.168.1.10/r0.cfg', 'ที่ Switch0 ต้องมี IP ก่อนจึงจะคุยกับ Server ได้ ในโจทย์ตั้งไว้ให้แล้ว พิมพ์ copy tftp://192.168.1.10/sw0.cfg running-config', 'กู้แล้วใช้ write เพื่อให้ยังอยู่หลังรีบูต'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'Sales1', -300, 100, '192.168.10.1', '192.168.10.254'), pc('pc1', 'HR1', -120, 130, '192.168.20.1', '192.168.20.254'),
+          box('switch', 'sw0', 'Switch', -120, -50, { svis: [{ vlan: 1, ip: '192.168.1.2', mask: MASK }] }),
+          box('router', 'r0', 'Router0', 130, -50, { ports: [{ ...lan('192.168.1.254'), subs: [{ vlan: 10, ip: '192.168.10.254', mask: MASK }, { vlan: 20, ip: '192.168.20.254', mask: MASK }] }] }),
+          server('sv0', 'FileServer', 100, 130, '192.168.1.10', '192.168.1.254', {
+            services: { files: { tftp: true, files: [{ name: 'sw0.cfg', text: ['hostname Switch0', '!', 'vlan 10', ' name Sales', 'vlan 20', ' name HR', '!', 'interface p1', ' switchport access vlan 10', 'interface p2', ' switchport access vlan 20', '!', 'interface p8', ' description Uplink', ' switchport mode trunk', '!', 'end'].join('\n') }] } },
+          }),
+        ],
+        links: [wire('pc0', 0, 'sw0', 0), wire('pc1', 0, 'sw0', 1), wire('sv0', 0, 'sw0', 2), wire('sw0', 7, 'r0', 0)],
+      }),
+      tasks: [
+        ['FileServer มีไฟล์ r0.cfg ที่ตรงกับ Router0', (c) => {
+          const [sv, r0] = [c.find('sv0'), c.find('r0')];
+          const file = sv && r0 && sv.services.files.files.find((x) => x.name === 'r0.cfg');
+          return Boolean(file) && file.text === NL.Cli.config(r0);
+        }],
+        ['Sales1 Ping ไป HR1 ได้', (c) => c.reach('pc0', 'pc1')],
+        ['Switch บันทึก Config แล้ว รีบูตแล้วยังใช้ได้', async (c) => {
+          const sw = c.find('sw0');
+          return Boolean(sw) && Boolean(sw.startup) && (await c.reboot()) && sw.ports[7].mode === 'trunk' && sw.ports[0].vlan === 10;
+        }],
       ],
     },
   ];

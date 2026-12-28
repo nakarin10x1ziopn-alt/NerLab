@@ -165,7 +165,7 @@
     dev.svis = [...others, { ...old, ip, mask }].sort((a, b) => a.vlan - b.vlan);
     saveAddress(ctx);
     const owner = net.ownerOfIp(ip, dev.id);
-    return `ตั้ง vlan${vlan} เป็น ${ip}/${bits} แล้ว${owner ? ` แต่ IP นี้ซ้ำกับ ${owner.name}` : ''}${dev.layer3 ? '' : ' จะใช้งานได้เมื่อ set layer3 on'}`;
+    return `ตั้ง vlan${vlan} เป็น ${ip}/${bits} แล้ว${owner ? ` แต่ IP นี้ซ้ำกับ ${owner.name}` : ''}${dev.layer3 ? '' : ' ใช้ดูแลเครื่องนี้ได้แล้ว ส่วนการส่งต่อข้าม VLAN จะใช้งานได้เมื่อ set layer3 on'}`;
   }
 
   function addRoute({ net, dev }, dest, via, word, value) {
@@ -389,7 +389,7 @@
   const nearbyConfig = (dev) => [...(dev.cdp ? [] : ['set cdp off']), ...(dev.lldp ? ['set lldp on'] : [])];
 
   function routerConfig(net, dev) {
-    const lines = [`set name ${dev.name}`, ...nearbyConfig(dev), ...dev.zones.map((x) => `add zone ${x}`)];
+    const lines = [`set name ${dev.name}`, ...NL.Mgmt.setLines(dev), ...nearbyConfig(dev), ...dev.zones.map((x) => `add zone ${x}`)];
     for (const iface of net.ifaces(dev)) {
       const port = dev.ports[iface.port];
       if (iface.ip) lines.push(`set ip ${iface.name} ${iface.ip}/${NL.prefixLength(iface.mask)}`);
@@ -423,7 +423,7 @@
   }
 
   function switchConfig(dev) {
-    const lines = [`set name ${dev.name}`];
+    const lines = [`set name ${dev.name}`, ...NL.Mgmt.setLines(dev)];
     for (const x of dev.vlans) lines.push(`set vlan ${x.vlan} name ${x.name}`);
     for (const port of dev.ports) {
       const at = `set port ${port.name}`;
@@ -1101,6 +1101,22 @@
     return 'ล้างตารางแล้ว';
   };
 
+  /** ผู้ใช้ การเข้าจากเครื่องอื่น บันทึก เวลา และ SNMP */
+  const manage = (remove) => ({ net, dev }, args, raw) => {
+    if (!args[0]) fail(`วิธีใช้: ${remove ? 'remove' : 'set'} manage <${Object.keys(NL.Mgmt.EDIT).join('|')}> ${remove ? '[ค่าที่จะลบ]' : '<ค่า>'}`);
+    try {
+      NL.Mgmt.edit(net, dev, args[0], raw.slice(1), remove);
+    } catch (err) {
+      fail(err.message);
+    }
+    return remove ? 'ลบแล้ว' : 'บันทึกแล้ว';
+  };
+  for (const menu of [ROUTER_SET, SWITCH_SET]) menu.manage = manage(false);
+  for (const menu of [ROUTER_REMOVE, SWITCH_REMOVE]) menu.manage = manage(true);
+  for (const menu of [ROUTER_SHOW, SWITCH_SHOW]) {
+    for (const [key, lines] of Object.entries(NL.Mgmt.SHOW)) menu[key] = ({ net, dev, sim }, print) => lines(net, dev, sim).forEach((x) => print(x));
+  }
+
   const MENUS = {
     router: { show: ROUTER_SHOW, set: ROUTER_SET, add: ROUTER_ADD, remove: ROUTER_REMOVE, clear: { arp: clearTable('arp'), nat: clearTable('nat') } },
     switch: { show: SWITCH_SHOW, set: SWITCH_SET, add: SWITCH_ADD, remove: SWITCH_REMOVE, clear: { mac: clearTable('macTable'), arp: clearTable('arp'), bindings: ({ net, dev }) => {
@@ -1148,6 +1164,10 @@
       '  set vpn 10 peer 203.0.113.2 secret <กุญแจ> local 192.168.1.0/24 remote 192.168.2.0/24     remove vpn 10',
       'IPv6 เพิ่มเติม',
       '  set ip lan1.10 2001:db8:10::1/64     set relay6 lan1 <IPv6 ของ Server>|off     set routing6 off|ospf',
+      'ดูแลเครื่อง (ผู้ใช้ SSH AAA Syslog NTP SNMP)',
+      '  show logging | clock | ntp | snmp | ssh | users',
+      '  set manage user admin 15 <รหัส>     set manage domain lab.local     set manage key     set manage transport ssh     set manage login local',
+      '  set manage log|ntp|trap <ip>     set manage snmpro <community>     remove manage <หัวข้อ> [ค่า]',
       'อื่น ๆ',
       '  set name <ชื่อ>     clear arp | nat     cls',
       ...MODE_HELP,
@@ -1184,6 +1204,10 @@
       '  add route 192.168.3.0/24 via 10.0.0.2     set routing off|rip|ospf',
       '  set area vlan10 1     set passive vlan10 on|off     set standby vlan10 1 192.168.10.1 [priority 110] [preempt]',
       '  show routes | arp | neighbors | standby     ping <ip>     tracert <ip>',
+      'ดูแลเครื่อง (ผู้ใช้ SSH AAA Syslog NTP SNMP)',
+      '  show logging | clock | ntp | snmp | ssh | users',
+      '  set manage user admin 15 <รหัส>     set manage domain lab.local     set manage key     set manage transport ssh     set manage login local',
+      '  set manage log|ntp|trap <ip>     set manage snmpro <community>     remove manage <หัวข้อ> [ค่า]',
       'อื่น ๆ',
       '  set name <ชื่อ>     clear mac | arp | bindings     cls',
       ...MODE_HELP,
@@ -1198,7 +1222,7 @@
       for (const line of HELP[dev.type]) print(line);
       return;
     }
-    if (NL.isRouter(dev) && (command === 'ping' || command === 'tracert')) {
+    if (NL.hasStack(dev) && (command === 'ping' || command === 'tracert')) {
       const count = command === 'ping' && rest[1] !== undefined ? wholeNumber(rest[1], 1, 50, 'จำนวนครั้ง') : 4;
       if (!rest[0]) fail(`วิธีใช้: ${command} <ip>${command === 'ping' ? ' [จำนวน 1-50]' : ''}`);
       const out = (line) => {
@@ -1208,7 +1232,7 @@
       await busy(() => (command === 'ping' ? sim.ping(dev, rest[0], count, out) : sim.tracert(dev, rest[0], out)));
       return;
     }
-    if (command === 'ping' || command === 'tracert') fail('Switch ทำงานที่ชั้น MAC และไม่มี IP ของตัวเอง จึง Ping ไม่ได้ ให้ลองจาก PC หรือเปิด Layer 3 ด้วย set layer3 on');
+    if (command === 'ping' || command === 'tracert') fail('Switch นี้ยังไม่มี IP ของตัวเอง จึง Ping ไม่ได้ ตั้งก่อนด้วย set ip vlan1 <ip>/<prefix> หรือ interface vlan 1');
     const menus = MENUS[dev.type];
     const menu = Object.hasOwn(menus, command) ? menus[command] : fail(`ไม่รู้จักคำสั่ง “${words[0]}” พิมพ์ help เพื่อดูคำสั่งทั้งหมด`);
     let topic = (rest[0] || '').toLowerCase();
