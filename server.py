@@ -80,7 +80,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 APP_NAME = "NetLab"
-APP_VERSION = "4.6.0"
+APP_VERSION = "4.7.0"
 
 BASE_DIR = Path(__file__).resolve().parent
 PUBLIC_DIR = BASE_DIR / "public"
@@ -823,6 +823,11 @@ def valid_id(value):
     return isinstance(value, str) and bool(ITEM_ID_RE.match(value))
 
 
+# ต้องตรงกับ CABLES และ LENGTH_MAX ใน public/js/switching.js
+CABLES = ("auto", "straight", "cross", "fiber")
+CABLE_LENGTH_MAX = 20000
+
+
 def valid_link(link):
     if not isinstance(link, dict):
         return False
@@ -830,6 +835,11 @@ def valid_link(link):
         end = link.get(side)
         if not isinstance(end, dict) or not valid_id(end.get("dev")) or type(end.get("port")) is not int or end["port"] < 0:
             return False
+    if link.get("cable", "auto") not in CABLES:
+        return False
+    length = link.get("length", 10)
+    if type(length) is not int or not 1 <= length <= CABLE_LENGTH_MAX:
+        return False
     return link.get("loss", 0) in (0, 5, 10, 25, 100)  # ต้องตรงกับ LOSS_LEVELS ใน public/js/engine.js
 
 

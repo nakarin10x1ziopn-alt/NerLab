@@ -79,12 +79,15 @@
   /** ค่าทั้งหมดของเครื่อง วางกลับเข้าเครื่องเปล่าแล้วต้องได้ค่าเดิม ถ้าเพิ่มค่าตั้งใหม่ต้องเพิ่มที่นี่ด้วย */
   function config(dev) {
     const isSwitch = dev.type === 'switch';
-    const parts = [[`hostname ${dev.name}`]];
+    const near = [...(dev.cdp ? [] : ['no cdp run']), ...(dev.lldp ? ['lldp run'] : [])];
+    const parts = [[`hostname ${dev.name}`], ...(near.length ? [near] : [])];
     if (isSwitch) {
       if (!dev.stp) parts.push(['no spanning-tree']);
       if (dev.priority !== 32768) parts.push([`spanning-tree priority ${dev.priority}`]);
+      if (dev.stpVlans.length) parts.push(dev.stpVlans.map((x) => `spanning-tree vlan ${x.vlan} priority ${x.priority}`));
+      if (dev.poeBudget !== NL.L2.POE_BUDGET) parts.push([`power inline budget ${dev.poeBudget}`]);
       for (const x of dev.vlans) parts.push([`vlan ${x.vlan}`, ` name ${x.name}`]);
-      for (const port of dev.ports) parts.push([`interface ${port.name}`, ...switchPortLines(port), ...portLines(port)]);
+      for (const port of dev.ports) parts.push([`interface ${port.name}`, ...switchPortLines(port), ...NL.L2.cliLines(dev, port), ...portLines(port)]);
       for (const x of dev.svis) parts.push([`interface vlan${x.vlan}`, ...addressLines(x, dev.routing)]);
       if (dev.layer3) parts.push(['ip routing']);
       const guards = [
@@ -98,7 +101,7 @@
       if (dev.zones.length) parts.push(dev.zones.map((x) => `zone security ${x}`));
       for (const port of dev.ports) {
         const extra = port.cost !== 10 ? [` ip ospf cost ${port.cost}`] : [];
-        parts.push([`interface ${port.name}`, ...addressLines(port, dev.routing), ...extra, ...portLines(port)]);
+        parts.push([`interface ${port.name}`, ...addressLines(port, dev.routing), ...extra, ...NL.L2.cliLines(dev, port), ...portLines(port)]);
         for (const x of port.subs) parts.push([`interface ${port.name}.${x.vlan}`, ` encapsulation dot1q ${x.vlan}`, ...addressLines(x, dev.routing)]);
       }
     }
@@ -590,12 +593,22 @@
     if (port.desc) cx.print(`  Description: ${port.desc}`);
     cx.print(`  MAC ${port.mac}${port.ip ? `  IP ${port.ip}/${NL.prefixLength(port.mask)}` : ''}`);
     cx.print(`  ต่อกับ ${peer ? `${peer.dev.name} ${peer.dev.ports[peer.port].name}` : 'ว่าง'}`);
+    const deal = cx.net.linkSpeed(cx.dev, index);
+    if (deal) cx.print(`  ${deal.duplex === 'half' ? 'Half' : 'Full'}-duplex, ${deal.speed} Mbps (speed ${port.speed}, duplex ${port.duplex})`);
+    cx.print(`  ${port.errors.crc} CRC errors, ${port.errors.late} late collisions`);
+    if (port.voice) cx.print(`  Voice VLAN ${port.voice}`);
     const issue = cx.net.portIssue(cx.dev, index);
     if (issue && !port.off) cx.print(`  ${issue}`);
   });
   on(BOTH, 'show vlan brief', 'VLAN และพอร์ต', show('vlan'), 'switch');
   on(BOTH, 'show mac address-table', 'MAC ที่เรียนรู้', show('mac'), 'switch');
-  on(BOTH, 'show spanning-tree', 'บทบาทของพอร์ตใน STP', show('stp'), 'switch');
+  on(BOTH, 'show spanning-tree', 'บทบาทของพอร์ตใน STP แยกตาม VLAN', show('stp'), 'switch');
+  on(BOTH, 'show spanning-tree vlan <เลข>', 'STP ของ VLAN เดียว', (cx, p) => show('stp', String(number(p['เลข'], 1, 4094, 'VLAN')))(cx), 'switch');
+  on(BOTH, 'show interfaces counters errors', 'ความเร็ว Duplex และข้อผิดพลาดของสาย', show('links'));
+  on(BOTH, 'show power inline', 'การจ่ายไฟ PoE', show('poe'), 'switch');
+  on(BOTH, 'show storm-control', 'Storm Control และ RA Guard', show('storm'), 'switch');
+  on(BOTH, 'show ipv6 nd raguard', 'Storm Control และ RA Guard', show('storm'), 'switch');
+  for (const proto of ['cdp', 'lldp']) on(BOTH, `show ${proto} neighbors`, `อุปกรณ์ข้างเคียงที่พบด้วย ${proto.toUpperCase()}`, show(proto));
   on(BOTH, 'show port-security', 'สถานะ Port Security', show('security'), 'switch');
   on(BOTH, 'show etherchannel summary', 'สถานะ EtherChannel', show('channel'), 'switch');
 
@@ -888,7 +901,11 @@
   on(CONFIG, 'spanning-tree', 'เปิด STP', (cx) => old(cx, 'set', 'stp', 'on'), 'switch');
   on(CONFIG, 'no spanning-tree', 'ปิด STP', (cx) => old(cx, 'set', 'stp', 'off'), 'switch');
   on(CONFIG, 'spanning-tree priority <เลข>', 'Priority ของ STP (หารด้วย 4096 ลงตัว)', (cx, p) => old(cx, 'set', 'priority', p['เลข']), 'switch');
-  on(CONFIG, 'spanning-tree vlan <vlan> priority <เลข>', 'Priority ของ STP (NetLab ใช้ค่าเดียวทุก VLAN)', (cx, p) => old(cx, 'set', 'priority', p['เลข']), 'switch');
+  on(CONFIG, 'spanning-tree vlan <vlan> priority <เลข>', 'Priority ของ STP เฉพาะ VLAN นี้', (cx, p) => old(cx, 'set', 'stp', 'vlan', p.vlan, 'priority', p['เลข']), 'switch');
+  on(CONFIG, 'spanning-tree vlan <vlan> root primary', 'ให้เครื่องนี้เป็น Root ของ VLAN', (cx, p) => old(cx, 'set', 'stp', 'vlan', p.vlan, 'root', 'primary'), 'switch');
+  on(CONFIG, 'spanning-tree vlan <vlan> root secondary', 'ให้เครื่องนี้เป็น Root สำรองของ VLAN', (cx, p) => old(cx, 'set', 'stp', 'vlan', p.vlan, 'root', 'secondary'), 'switch');
+  on(CONFIG, 'no spanning-tree vlan <vlan> priority', 'กลับไปใช้ Priority ของเครื่อง', (cx, p) => old(cx, 'set', 'stp', 'vlan', p.vlan, 'priority', 'off'), 'switch');
+  on(CONFIG, 'power inline budget <วัตต์>', 'กำลังไฟรวมที่จ่ายได้', (cx, p) => old(cx, 'set', 'poe', 'budget', p['วัตต์']), 'switch');
   on(CONFIG, 'no spanning-tree priority', 'Priority กลับเป็น 32768', (cx) => old(cx, 'set', 'priority', 32768), 'switch');
 
   // พอร์ต
@@ -953,6 +970,40 @@
     if (name.split('.')[1] !== p.vlan) fail(`NetLab ใช้เลขหลังจุดเป็นเลข VLAN ให้ใช้ interface ${name.split('.')[0]}.${p.vlan}`);
   }));
 
+  // เพื่อนบ้าน ความเร็ว ไฟเลี้ยง และ STP ของพอร์ต
+  for (const [proto, about] of [['cdp', 'บอกและฟังเพื่อนบ้านด้วย CDP'], ['lldp', 'บอกและฟังเพื่อนบ้านด้วย LLDP (มาตรฐานกลาง)']]) {
+    on(CONFIG, `${proto} run`, about, (cx) => old(cx, 'set', proto, 'on'));
+    on(CONFIG, `no ${proto} run`, `ปิด ${proto.toUpperCase()} ทั้งเครื่อง`, (cx) => old(cx, 'set', proto, 'off'));
+  }
+  const portWord = (modes, words, about, word, yes, no) => {
+    on(modes, words, about, setPort(word, yes));
+    on(modes, `no ${words}`, `ยกเลิก: ${about}`, setPort(word, no));
+  };
+  on(PORTS, 'speed <ค่า>', 'ความเร็ว auto, 10, 100 หรือ 1000', setPort('speed', (p) => p['ค่า']));
+  on(PORTS, 'no speed', 'ความเร็วกลับเป็น auto', setPort('speed', 'auto'));
+  on(PORTS, 'duplex <ค่า>', 'auto, full หรือ half', setPort('duplex', (p) => p['ค่า']));
+  on(PORTS, 'no duplex', 'Duplex กลับเป็น auto', setPort('duplex', 'auto'));
+  portWord(PORTS, 'cdp enable', 'ใช้ CDP ที่พอร์ตนี้', 'cdp', 'on', 'off');
+  portWord(PORTS, 'lldp transmit', 'ใช้ LLDP ที่พอร์ตนี้', 'lldp', 'on', 'off');
+  portWord('sport', 'mdix auto', 'สลับคู่สายให้เองเมื่อใช้สายผิดชนิด', 'mdix', 'on', 'off');
+  on('sport', 'power inline auto', 'จ่ายไฟให้อุปกรณ์ที่ต้องการ', setPort('poe', 'on'));
+  on('sport', 'power inline never', 'ไม่จ่ายไฟ', setPort('poe', 'off'));
+  on('sport', 'switchport voice vlan <เลข>', 'VLAN ของเสียงจากโทรศัพท์ IP', setPort('voice', (p) => p['เลข']));
+  on('sport', 'no switchport voice vlan', 'เลิกใช้ Voice VLAN', setPort('voice', 'off'));
+  portWord('sport', 'spanning-tree portfast', 'พอร์ตของเครื่องปลายทาง เปิดใช้ทันที', 'portfast', 'on', 'off');
+  portWord('sport', 'spanning-tree bpduguard enable', 'ปิดพอร์ตเมื่อมี Switch มาต่อ', 'bpduguard', 'on', 'off');
+  portWord('sport', 'spanning-tree bpdufilter enable', 'ไม่ส่งและไม่ฟัง BPDU (เสี่ยงวน)', 'bpdufilter', 'on', 'off');
+  on('sport', 'spanning-tree guard root', 'ไม่ยอมให้ทางนี้เป็นทางไปหา Root', setPort('guard', 'root'));
+  on('sport', 'spanning-tree guard loop', 'ทางสำรองที่เงียบไปต้องไม่เปิดเอง', setPort('guard', 'loop'));
+  on('sport', 'no spanning-tree guard', 'เลิกใช้ Root Guard และ Loop Guard', setPort('guard', 'off'));
+  on('sport', 'spanning-tree cost <เลข>', 'Cost ของ STP ยิ่งน้อยยิ่งถูกเลือก', setPort('stpcost', (p) => p['เลข']));
+  on('sport', 'no spanning-tree cost', 'Cost กลับไปตามความเร็วของสาย', setPort('stpcost', 'auto'));
+  on('sport', 'storm-control broadcast level pps <จำนวน>', 'จำนวน Broadcast ที่รับได้ (ต่อ 10 จังหวะของการจำลอง)', setPort('storm', (p) => p['จำนวน']));
+  on('sport', 'no storm-control broadcast', 'เลิกจำกัด Broadcast', setPort('storm', 'off'));
+  on('sport', 'storm-control action shutdown', 'เกินแล้วปิดพอร์ต', setPort('stormaction', 'shutdown'));
+  on('sport', 'no storm-control action', 'เกินแล้วทิ้งเฟรม', setPort('stormaction', 'drop'));
+  portWord('sport', 'ipv6 nd raguard', 'ทิ้งประกาศ Router ปลอม', 'raguard', 'on', 'off');
+
   // พอร์ตของ Switch
   on('sport', 'switchport mode access', 'ใช้กับเครื่องทั่วไป', each((cx, name) => old(cx, 'set', 'port', name, 'access', portOf(cx.dev, name).vlan)));
   on('sport', 'switchport mode trunk', 'ส่งหลาย VLAN ในสายเดียว', setPort('trunk'));
@@ -994,7 +1045,7 @@
   const GROUPS = {
     zone: 'Zone ของ Firewall', 'zone-pair': 'กฎระหว่าง Zone', 'zone-member': 'Zone ของพอร์ต', security: 'Firewall แบบ Zone', crypto: 'VPN ระหว่างสาขา', dhcp: 'DHCP', arp: 'ตาราง ARP และการตรวจ ARP', snooping: 'กัน DHCP ปลอม', inspection: 'กัน ARP ปลอม', match: 'วงที่ต้องเข้าอุโมงค์',
     show: 'ดูสถานะและค่าที่ตั้ง', copy: 'คัดลอก Config', clear: 'ล้างตาราง', configure: 'ตั้งค่า', erase: 'ลบค่าที่บันทึก', no: 'ยกเลิกค่าที่ตั้ง', ip: 'ค่าของ IPv4', ipv6: 'ค่าของ IPv6',
-    router: 'แลกเส้นทางอัตโนมัติ', switchport: 'โหมดและ VLAN ของพอร์ต', trunk: 'ค่าของ Trunk', access: 'ค่าของ Access', 'channel-group': 'รวมหลายสายเป็น EtherChannel', 'spanning-tree': 'STP กันสายวน',
+    router: 'แลกเส้นทางอัตโนมัติ', switchport: 'โหมดและ VLAN ของพอร์ต', trunk: 'ค่าของ Trunk', access: 'ค่าของ Access', 'channel-group': 'รวมหลายสายเป็น EtherChannel', 'spanning-tree': 'STP กันสายวน', power: 'จ่ายไฟผ่านสาย (PoE)', inline: 'จ่ายไฟผ่านสาย (PoE)', cdp: 'เพื่อนบ้าน (CDP)', lldp: 'เพื่อนบ้าน (LLDP)', 'storm-control': 'กันข้อมูลท่วม', mdix: 'สลับคู่สายให้เอง', voice: 'VLAN ของเสียง', nd: 'NDP ของ IPv6', counters: 'ตัวนับของพอร์ต',
     'port-security': 'จำกัดเครื่องที่เสียบพอร์ต', nat: 'แปลงที่อยู่', default: 'แพ็กเก็ตที่ไม่ตรงกฎใด', interface: 'เลือกพอร์ต', interfaces: 'สถานะของพอร์ต', 'access-list': 'กฎ ACL', mac: 'ตาราง MAC',
     etherchannel: 'สถานะ EtherChannel', vlan: 'VLAN', mode: 'โหมดการทำงาน', encapsulation: 'VLAN ของ Sub-interface', ospf: 'OSPF', bgp: 'BGP', standby: 'Gateway สำรอง (HSRP)', vrrp: 'Gateway สำรอง (VRRP)', neighbor: 'เพื่อนบ้าน BGP', pool: 'IP ภายนอกหลายตัว', violation: 'เมื่อผิดกฎ', 'mac-address': 'MAC ที่อนุญาต',
   };

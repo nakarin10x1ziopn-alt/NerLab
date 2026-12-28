@@ -980,6 +980,127 @@
         ['ใช้ OSPFv3 โดยไม่มี Static Route ของ IPv6', (c) => ['r0', 'r1'].every((id) => c.find(id) && c.find(id).routing6 === 'ospf' && !c.find(id).routes6.length)],
       ],
     },
+    {
+      id: 'cable-speed',
+      title: 'สาย ความเร็ว และ Duplex',
+      goal: 'สองตึกห่างกัน 300 เมตรแต่ต่อด้วยสายทองแดงจึงไม่มีสัญญาณ และพอร์ตของ PC1 ถูกตั้งความเร็วค้างไว้จนข้อมูลเสีย แก้ให้ PC0 คุยกับ PC1 ได้โดยไม่มีข้อมูลเสีย',
+      hints: ['ดับเบิลคลิกที่สายระหว่าง Switch แล้วดูสถานะ สายทองแดงใช้ได้ไม่เกิน 100 เมตร', 'เปลี่ยนชนิดสายเป็นไฟเบอร์ แล้วเปิด Switch1 แท็บพอร์ต เลือก สายและความเร็ว ตั้ง p1 ให้เป็นอัตโนมัติทั้งความเร็วและ Duplex'],
+      lab: () => ({
+        devices: [box('switch', 'sw0', 'Switch0', -200, -60), box('switch', 'sw1', 'Switch1', 200, -60, { ports: [{ speed: 100, duplex: 'full' }] }), pc('pc0', 'PC0', -200, 120, '192.168.1.1'), pc('pc1', 'PC1', 200, 120, '192.168.1.2')],
+        links: [{ ...wire('sw0', 7, 'sw1', 7), length: 300 }, wire('pc0', 0, 'sw0', 0), wire('pc1', 0, 'sw1', 0)],
+      }),
+      tasks: [
+        ['PC0 Ping ไป PC1 ได้', (c) => c.reach('pc0', 'pc1')],
+        ['สายระหว่างตึกยังยาว 300 เมตร และเป็นไฟเบอร์', (c) => [...c.net.links.values()].some((l) => [l.a.dev, l.b.dev].sort().join() === 'sw0,sw1' && l.cable === 'fiber' && l.length === 300)],
+        ['Duplex ตรงกันทุกสาย และไม่มีสายที่ทำให้ข้อมูลเสีย', (c) => c.net.links.size >= 3 && [...c.net.links.values()].every((l) => l.wireless || (!l.loss && !l.state.fault && !l.state.flaw))],
+      ],
+    },
+    {
+      id: 'poe-voice',
+      title: 'โทรศัพท์ IP: PoE และ Voice VLAN',
+      goal: 'โต๊ะทำงานมีสายเส้นเดียว: คอมพิวเตอร์ต่อหลังโทรศัพท์ ให้เสียงอยู่ VLAN 20 ข้อมูลอยู่ VLAN 10 โดยโทรศัพท์และ Access Point รับไฟจาก Switch',
+      hints: ['ดับเบิลคลิก Switch0 แท็บพอร์ต เลือก PoE และเสียง ตอนนี้ p1 และ p2 ปิดการจ่ายไฟไว้', 'ใส่ Voice VLAN 20 ที่ p1 โดย p1 ยังเป็น Access VLAN 10 โทรศัพท์จะรู้เลข VLAN เองจาก CDP'],
+      lab: () => ({
+        devices: [
+          box('switch', 'sw0', 'Switch0', 0, -80, { ports: [{ vlan: 10, poe: false }, { vlan: 10, poe: false }, { vlan: 10 }, { vlan: 20 }] }),
+          pc('ph', 'IPPhone0', -240, 60, '192.168.20.1', '', { model: 'ipphone', power: 'poe' }), pc('pc0', 'PC0', -330, 190, '192.168.10.1'),
+          box('ap', 'ap0', 'AP0', -40, 130, { power: 'poe' }),
+          server('sv0', 'FileServer', 170, 130, '192.168.10.10'), server('sv1', 'VoiceServer', 330, 40, '192.168.20.10'),
+        ],
+        links: [wire('ph', 0, 'sw0', 0), wire('pc0', 0, 'ph', 1), wire('ap0', 0, 'sw0', 1), wire('sv0', 0, 'sw0', 2), wire('sv1', 0, 'sw0', 3)],
+      }),
+      tasks: [
+        ['โทรศัพท์และ Access Point ได้ไฟจาก Switch', (c) => ['ph', 'ap0'].every((id) => c.find(id) && c.find(id).power === 'poe' && !c.find(id).dark)],
+        ['PC0 ที่ต่อหลังโทรศัพท์ Ping ไป FileServer ได้', (c) => c.net.peer('pc0', 0) && c.net.peer('pc0', 0).dev.id === 'ph' && c.reach('pc0', 'sv0')],
+        ['โทรศัพท์อยู่ Voice VLAN 20 และ Ping ไป VoiceServer ได้', (c) => Boolean(c.find('ph')) && c.find('ph').voiceVlan === 20 && c.reach('ph', 'sv1')],
+      ],
+    },
+    {
+      id: 'stp-vlan',
+      title: 'STP แยกตาม VLAN',
+      goal: 'ตอนนี้ทุก VLAN ใช้สายเส้นเดียวกันและอีกเส้นว่าง ให้ CoreA เป็น Root ของ VLAN 10 และ CoreB เป็น Root ของ VLAN 20 สายจึงได้ใช้งานทั้งสองเส้น',
+      hints: ['ดับเบิลคลิก CoreA แล้วเปิดแท็บ STP กด “ให้เป็น Root” ที่แถว VLAN 10', 'ทำแบบเดียวกันที่ CoreB กับ VLAN 20 หรือพิมพ์ spanning-tree vlan 20 root primary'],
+      lab: () => {
+        const trunk = { mode: 'trunk' };
+        return {
+          devices: [
+            box('switch', 'a', 'CoreA', -200, -130, { ports: [trunk, trunk, { vlan: 10 }] }), box('switch', 'b', 'CoreB', 200, -130, { ports: [trunk, trunk, { vlan: 20 }] }),
+            box('switch', 'c', 'Access0', 0, 40, { priority: 4096, ports: [trunk, trunk, { vlan: 10 }, { vlan: 20 }] }),
+            server('v10', 'Server10', -380, -20, '192.168.10.10'), server('v20', 'Server20', 380, -20, '192.168.20.10'),
+            pc('s1', 'Sales1', -130, 180, '192.168.10.1'), pc('h1', 'HR1', 130, 180, '192.168.20.1'),
+          ],
+          links: [wire('a', 0, 'b', 0), wire('a', 1, 'c', 0), wire('b', 1, 'c', 1), wire('v10', 0, 'a', 2), wire('v20', 0, 'b', 2), wire('s1', 0, 'c', 2), wire('h1', 0, 'c', 3)],
+        };
+      },
+      tasks: [
+        ['CoreA เป็น Root ของ VLAN 10 และ CoreB เป็น Root ของ VLAN 20', (c) => [['a', 10], ['b', 20]].every(([id, vlan]) => c.find(id) && (c.find(id).stpTrees || []).some((x) => x.vlan === vlan && x.root && x.shared))],
+        ['สายระหว่าง Switch ยังครบ 3 เส้น และทุกตัวเปิด STP', (c) => c.all('switch').every((d) => d.stp) && [...c.net.links.values()].filter((l) => [l.a, l.b].every((x) => ['a', 'b', 'c'].includes(x.dev))).length === 3],
+        ['Sales1 Ping ไป Server10 และ HR1 Ping ไป Server20 ได้', (c) => c.reachAll([['s1', 'v10'], ['h1', 'v20']])],
+      ],
+    },
+    {
+      id: 'stp-guard',
+      title: 'กัน Switch แปลกปลอม',
+      goal: 'มีคนเอา Switch มาเสียบที่ p4 แล้วแย่งเป็น Root Bridge ตั้งพอร์ตของเครื่องทั่วไป (p1 ถึง p4) ให้เปิดใช้ทันทีและปิดตัวเองเมื่อมี Switch มาเสียบ',
+      hints: ['ดับเบิลคลิก Switch0 แล้วเปิดแท็บ STP ดูช่อง PortFast และ BPDU Guard', 'เปิดทั้งสองช่องที่ p1 ถึง p4 พอร์ต p4 จะถูกปิดเอง ส่วนพอร์ต p8 ที่ไป Switch1 ไม่ต้องเปิด'],
+      lab: () => ({
+        devices: [
+          box('switch', 'sw0', 'Switch0', -120, -100, { priority: 4096 }), box('switch', 'sw1', 'Switch1', 220, -100), box('switch', 'bad', 'Unknown', 80, 90, { priority: 0 }),
+          pc('pc0', 'PC0', -300, 90, '192.168.1.1'), pc('pc1', 'PC1', -120, 130, '192.168.1.2'), pc('pc2', 'PC2', 300, 90, '192.168.1.3'),
+        ],
+        links: [wire('sw0', 7, 'sw1', 7), wire('pc0', 0, 'sw0', 0), wire('pc1', 0, 'sw0', 1), wire('sw0', 3, 'bad', 0), wire('pc2', 0, 'sw1', 0)],
+      }),
+      tasks: [
+        ['p1 ถึง p4 ของ Switch0 เปิด PortFast และ BPDU Guard', (c) => Boolean(c.find('sw0')) && c.find('sw0').ports.slice(0, 4).every((p) => p.fast && p.bpduGuard)],
+        ['พอร์ต p4 ถูกปิดเพราะมี Switch มาต่อ', (c) => Boolean(c.find('sw0')) && c.find('sw0').ports[3].guard.tripped && c.find('sw0').ports[3].guard.why === 'bpdu'],
+        ['Switch0 กลับมาเป็น Root Bridge', (c) => Boolean(c.find('sw0')) && c.find('sw0').isRoot && c.net.peer('sw0', 7) !== null],
+        ['PC0 Ping ไป PC1 และ PC2 ได้', (c) => c.reachAll([['pc0', 'pc1'], ['pc0', 'pc2']])],
+      ],
+    },
+    {
+      id: 'ra-guard',
+      title: 'กัน Router ปลอมของ IPv6',
+      goal: 'มี Router แปลกปลอมประกาศ Prefix ผิด PC0 จึงได้ที่อยู่ 2001:db8:1:: แทน 2001:db8:5:: ตั้ง RA Guard ให้ทิ้งประกาศปลอม และจำกัด Broadcast ที่พอร์ตของเครื่องทั่วไป',
+      hints: ['ดับเบิลคลิก Switch0 แท็บความปลอดภัย เลือก กันข้อมูลท่วม/RA เปิด RA Guard ที่ p3 ซึ่งต่อกับ Rogue', 'ใส่ Broadcast สูงสุดที่ p1 เช่น 20 และอย่าเปิด RA Guard ที่ p8 ซึ่งไปหา Router จริง'],
+      lab: () => ({
+        devices: [
+          box('switch', 'sw0', 'Switch0', 0, -20), pc('pc0', 'PC0', -250, 110, '', '', { v6: { mode: 'auto' } }),
+          box('router', 'r0', 'Router0', 220, -140, { ports: [{ ip6: '2001:db8:5::1' }, { ip6: '2001:db8:6::1' }] }), box('router', 'bad', 'Rogue', 40, 150, { ports: [{ ip6: '2001:db8:1::1' }] }),
+          server('sv0', 'Server0', 380, 60, '', '', { v6: { mode: 'static', addr: '2001:db8:6::10', prefix: 64, gateway: '2001:db8:6::1' } }),
+        ],
+        links: [wire('pc0', 0, 'sw0', 0), wire('bad', 0, 'sw0', 2), wire('r0', 0, 'sw0', 7), wire('r0', 1, 'sv0', 0)],
+      }),
+      tasks: [
+        ['PC0 ได้ที่อยู่ในวง 2001:db8:5::/64 เอง', (c) => Boolean(c.find('pc0')) && c.find('pc0').v6.mode === 'auto' && Boolean(c.find('pc0').v6now) && c.find('pc0').v6now.addr.startsWith('2001:db8:5:')],
+        ['PC0 Ping ไป Server0 ด้วย IPv6 ได้', (c) => c.reach6('pc0', 'sv0')],
+        ['Rogue ยังเสียบอยู่ แต่พอร์ตนั้นเปิด RA Guard', (c) => {
+          const peer = c.net.peer('bad', 0);
+          return Boolean(peer) && peer.dev.type === 'switch' && peer.dev.ports[peer.port].raGuard && c.net.isUp(peer.dev.ports[peer.port]);
+        }],
+        ['พอร์ตของ PC0 จำกัด Broadcast ไว้', (c) => {
+          const peer = c.net.peer('pc0', 0);
+          return Boolean(peer) && peer.dev.type === 'switch' && peer.dev.ports[peer.port].storm > 0;
+        }],
+      ],
+    },
+    {
+      id: 'neighbors',
+      title: 'รู้จักเพื่อนบ้านด้วย CDP และ LLDP',
+      goal: 'ให้ Router0 กับ Switch0 รู้จักกันด้วย LLDP ซึ่งใช้ได้กับทุกยี่ห้อ แต่พอร์ต lan2 ของ Router0 ที่ไปหาผู้ให้บริการต้องไม่บอกข้อมูลของเราให้คนนอกเห็น',
+      hints: ['ดับเบิลคลิก Switch0 แท็บเพิ่มเติม เลือก เพื่อนบ้าน แล้วเปิด LLDP ทำแบบเดียวกันที่ Router0', 'ที่ Router0 เอาเครื่องหมาย CDP และ LLDP ของ lan2 ออก หรือพิมพ์ no cdp enable และ no lldp transmit ใน interface lan2'],
+      lab: () => ({
+        devices: [
+          box('switch', 'sw0', 'Switch0', -230, 0), box('router', 'r0', 'Router0', 0, 0, { ports: [lan('192.168.1.254'), lan('203.0.113.2')] }),
+          box('router', 'isp', 'ISP', 250, 0, { lldp: true, ports: [lan('203.0.113.1')] }), pc('pc0', 'PC0', -230, 160, '192.168.1.1', '192.168.1.254'),
+        ],
+        links: [wire('pc0', 0, 'sw0', 0), wire('sw0', 7, 'r0', 0), wire('r0', 1, 'isp', 0)],
+      }),
+      tasks: [
+        ['Router0 เห็น Switch0 ด้วย LLDP', (c) => Boolean(c.find('r0')) && c.net.nearby(c.find('r0'), 'lldp').some((x) => x.dev.id === 'sw0')],
+        ['ISP ไม่เห็น Router0 ทั้งทาง CDP และ LLDP', (c) => Boolean(c.find('isp')) && c.find('isp').cdp && c.find('isp').lldp && ['cdp', 'lldp'].every((x) => !c.net.nearby(c.find('isp'), x).length)],
+        ['สายไป ISP ยังใช้งานได้ และ PC0 Ping ไป 192.168.1.254 ได้', (c) => Boolean(c.net.peer('isp', 0)) && c.net.isUp(c.find('isp').ports[0]) && c.reach('pc0', '192.168.1.254')],
+      ],
+    },
   ];
 
   /** ตรวจทุกข้อของบทเรียน คืน [{text, ok}] */

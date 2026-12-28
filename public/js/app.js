@@ -222,7 +222,7 @@
       }
       // โหมดหาจุดเสียไม่บอกบนผังว่าสายไหนเสีย ต้องดับเบิลคลิกตรวจเอง
       const lossy = link.loss > 0 && !findingFaults();
-      const g = svg('g', { class: 'link' + (isSelected('link', link.id) ? ' selected' : '') + (lossy ? ' lossy' : ''), 'data-link': link.id }, layerLinks);
+      const g = svg('g', { class: 'link' + (isSelected('link', link.id) ? ' selected' : '') + (lossy ? ' lossy' : '') + (link.cable === 'fiber' ? ' fiber' : ''), 'data-link': link.id }, layerLinks);
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const length = Math.hypot(dx, dy) || 1;
@@ -244,7 +244,7 @@
         { dev: a, port: link.a.port, dir: 1 },
         { dev: b, port: link.b.port, dir: -1 },
       ];
-      const closed = ends.some((end) => net.isClosed(end.dev.ports[end.port]));
+      const closed = !net.isUp(a.ports[link.a.port]);
       for (const end of ends) {
         svg('circle', {
           cx: end.dev.x + sx + ux * lampAt * end.dir,
@@ -262,6 +262,7 @@
           text.textContent = port.name;
           if (port.mode === 'trunk') text.textContent += ' trunk';
           else if (port.vlan > 1) text.textContent += ' v' + port.vlan;
+          if (port.mode === 'access' && port.voice) text.textContent += ' เสียง ' + port.voice;
           if (port.bundle) text.textContent += ' EC' + port.group;
           const isRouter = end.dev.type === 'router';
           if (isRouter || port.mode === 'trunk' || port.vlan > 1) {
@@ -1369,7 +1370,7 @@
   /* แอนิเมชันข้อมูลวิ่งตามสาย                                             */
   /* ------------------------------------------------------------------ */
   function kindVisible(kind) {
-    const name = { RIP: 'routing', OSPF: 'routing', BGP: 'routing', NDP: 'ipv6', ICMPV6: 'ipv6', DHCPV6: 'dhcp', ESP: 'vpn' }[kind] || kind.toLowerCase();
+    const name = { RIP: 'routing', OSPF: 'routing', BGP: 'routing', NDP: 'ipv6', ICMPV6: 'ipv6', DHCPV6: 'dhcp', ESP: 'vpn', CDP: 'routing', LLDP: 'routing' }[kind] || kind.toLowerCase();
     return $('filter-' + name).checked;
   }
 
@@ -1481,6 +1482,8 @@
       rows.push(['ARP', f.arp.op === 'request' ? 'Request (ถาม)' : 'Reply (ตอบ)']);
       rows.push(['IP ผู้ส่ง', f.arp.senderIp]);
       rows.push(['IP ที่ถามหา', f.arp.targetIp]);
+    } else if (f.near) {
+      rows.push(['อุปกรณ์', `${f.near.name} (${f.near.label})`], ['พอร์ตที่ส่ง', f.near.port], ['ความสามารถ', f.near.kind], ['IP', f.near.ip || '-'], ...(f.near.voice ? [['Voice VLAN', String(f.near.voice)]] : []));
     } else {
       rows.push(['IP ต้นทาง', f.ip.src]);
       rows.push(['IP ปลายทาง', f.ip.dst]);
@@ -1673,6 +1676,8 @@
     openLink = null;
   });
 
+  const layer2 = NL.layer2Ui({ net, sim, el, toast, dropdown, checkbox, textInput, smallButton, alertLine, wideTable, portCell, portIssues, savePorts, refresh: renderDeviceDialog, closeDialog: () => deviceDialog.close() });
+
   function openLinkDialog(id) {
     openLink = id;
     renderLinkDialog();
@@ -1701,11 +1706,14 @@
     });
     renew.id = 'link-renew';
     renew.disabled = !link.loss;
+    const cable = layer2.cableState(link);
     $('ld-body').replaceChildren(
       dataTable(['ปลายสาย', 'พอร์ต'], ends.map((x) => [x.dev.name, x.port.name])),
+      ...layer2.cablePart(link, renderLinkDialog),
+      el('p', { className: 'section-title' }, [el('span', { textContent: 'สถานะ: ' }), el('span', { id: 'cable-state', className: cable.bad ? 'tag warn' : 'tag', textContent: cable.text })]),
       el('p', { className: 'section-title' }, [el('span', { textContent: 'ผลตรวจสาย: ' }), el('span', { id: 'link-state', className: link.loss ? 'tag warn' : 'tag', textContent: LOSS_TEXT[link.loss] })]),
       el('div', { className: 'routing-row' }, [el('label', { htmlFor: 'link-loss', textContent: 'คุณภาพสาย' }), quality, renew]),
-      el('p', { className: 'muted', textContent: 'สายที่ทิ้งข้อมูลบางส่วนใช้ดูว่า TCP ส่งซ้ำอย่างไร ส่วน Ping และ DNS ไม่มีการส่งซ้ำ จึงได้ Request timed out' })
+      el('p', { className: 'muted', textContent: 'สายที่ทิ้งข้อมูลบางส่วนใช้ดูว่า TCP ส่งซ้ำอย่างไร ส่วน Ping และ DNS ไม่มีการส่งซ้ำ จึงได้ Request timed out สายทองแดงใช้ได้ถึง 100 เมตร ไกลกว่านั้นใช้ไฟเบอร์ ซึ่งต่อได้กับ Switch, Router และ Media Converter' })
     );
   }
 
@@ -1713,27 +1721,35 @@
     const tabs = [['config', dev.area ? 'กรอบ' : dev.type === 'note' ? 'ข้อความ' : dev.type === 'switch' ? 'พอร์ต' : 'ตั้งค่า']];
     if (dev.type === 'server') tabs.push(['dhcp', 'DHCP'], ['dns', 'DNS'], ['web', 'เว็บ']);
     if (NL.isHost(dev)) tabs.push(['ipv6', 'IPv6'], ['terminal', 'Command Prompt'], ['arp', 'ตาราง ARP']);
-    if (dev.type === 'switch') tabs.push(['vlan', 'VLAN'], ['security', 'Port Security'], ['guard', 'กัน DHCP/ARP ปลอม'], ['channel', 'EtherChannel'], ['layer3', 'Layer 3']);
+    if (dev.type === 'switch') tabs.push(['vlan', 'VLAN'], ['link', 'สายและความเร็ว'], ['power', 'PoE และเสียง'], ['stp', 'STP'], ['security', 'Port Security'], ['guard', 'กัน DHCP/ARP ปลอม'], ['storm', 'กันข้อมูลท่วม/RA'], ['near', 'เพื่อนบ้าน'], ['channel', 'EtherChannel'], ['layer3', 'Layer 3']);
     if (dev.type === 'switch' || dev.type === 'ap') tabs.push(['mac', 'ตาราง MAC']);
     if (dev.type === 'switch' && dev.layer3) tabs.push(['routes', 'ตาราง Routing'], ['standby', 'Gateway สำรอง'], ['arp', 'ตาราง ARP']);
     if (dev.type === 'switch' || dev.type === 'router') tabs.splice(1, 0, ['terminal', 'คำสั่ง'], ['text', NL.Cli.savedState(dev) === 'changed' ? 'Config *' : 'Config']);
-    if (dev.type === 'router') tabs.push(['subs', 'Sub-interface'], ['routes', 'ตาราง Routing'], ['bgp', 'BGP'], ['standby', 'Gateway สำรอง'], ['acl', 'ACL'], ['zones', 'Firewall'], ['nat', 'NAT'], ['vpn', 'VPN'], ['ipv6', 'IPv6'], ['arp', 'ตาราง ARP']);
+    if (dev.type === 'router') tabs.push(['link', 'สายและความเร็ว'], ['near', 'เพื่อนบ้าน'], ['subs', 'Sub-interface'], ['routes', 'ตาราง Routing'], ['bgp', 'BGP'], ['standby', 'Gateway สำรอง'], ['acl', 'ACL'], ['zones', 'Firewall'], ['nat', 'NAT'], ['vpn', 'VPN'], ['ipv6', 'IPv6'], ['arp', 'ตาราง ARP']);
     return tabs;
   }
 
   // แท็บของ Switch ที่ใช้คู่กันรวมไว้ในแท็บเดียว แล้วเลือกต่อด้วยแท็บย่อย (แท็บที่ไม่อยู่ในนี้แสดงเดี่ยว)
   const SWITCH_TABS = [
-    ['พอร์ต', ['config']],
+    ['พอร์ต', ['config', 'link', 'power']],
     ['VLAN', ['vlan']],
-    ['ความปลอดภัย', ['security', 'guard']],
+    ['STP', ['stp']],
+    ['ความปลอดภัย', ['security', 'guard', 'storm']],
     ['คำสั่ง', ['terminal', 'text']],
     ['ตาราง MAC', ['mac']],
-    ['เพิ่มเติม', ['channel', 'layer3', 'routes', 'standby', 'arp']],
+    ['เพิ่มเติม', ['near', 'channel', 'layer3', 'routes', 'standby', 'arp']],
   ];
+
+  // แท็บของ Router ที่อยู่ใต้แท็บ ตั้งค่า
+  const ROUTER_SETUP = ['config', 'link', 'near'];
 
   /** [ชื่อแท็บ, [[key, ชื่อแท็บย่อย], ...]] ของอุปกรณ์ */
   function tabGroups(dev) {
     const tabs = tabsFor(dev);
+    if (dev.type === 'router') {
+      const setup = tabs.filter(([key]) => ROUTER_SETUP.includes(key));
+      return [[setup[0][1], setup], ...tabs.filter((tab) => !setup.includes(tab)).map((tab) => [tab[1], [tab]])];
+    }
     if (dev.type !== 'switch') return tabs.map((tab) => [tab[1], [tab]]);
     return SWITCH_TABS.map(([label, keys]) => {
       const inside = tabs.filter(([key]) => keys.includes(key));
@@ -1791,6 +1807,11 @@
       vlan: renderVlans,
       security: renderSecurity,
       guard: renderGuard,
+      link: layer2.renderLink,
+      power: layer2.renderPower,
+      stp: layer2.renderStp,
+      storm: layer2.renderStorm,
+      near: layer2.renderNear,
       zones: renderZones,
       vpn: renderVpn,
       channel: renderChannel,
@@ -2077,11 +2098,16 @@
       lock();
     }
 
+    if (NL.isPhone(dev)) form.append(el('span', { textContent: 'Voice VLAN' }), el('output', { textContent: dev.voiceVlan ? String(dev.voiceVlan) : 'ไม่ได้ใช้ (Switch เป็นคนบอกผ่าน CDP หรือ LLDP)' }));
+    const power = NL.L2.wattsOf(dev) ? layer2.powerPick(dev) : null;
+    if (power) form.append(el('label', { htmlFor: 'f-power', textContent: 'แหล่งจ่ายไฟ' }), power);
+    if (dev.dark) form.append(el('span', { textContent: 'สถานะไฟ' }), el('div', {}, [el('span', { className: 'tag warn', textContent: `ไม่มีไฟ: ${dev.dark}` })]));
     const error = alertLine();
     form.append(error, el('div', { className: 'form-actions' }, [el('button', { type: 'submit', className: 'primary', textContent: 'บันทึก' })]));
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       const patch = { name: name.value.trim() };
+      if (power) patch.power = power.value;
       if (!patch.name) {
         error.textContent = 'กรุณาใส่ชื่ออุปกรณ์';
         return;
@@ -2158,7 +2184,9 @@
   }
 
   /** ตารางกว้างเลื่อนแนวนอนได้บนจอแคบ */
-  const wideTable = (headers, rows) => el('div', { className: 'table-scroll' }, [nodeTable(headers, rows)]);
+  function wideTable(headers, rows) {
+    return el('div', { className: 'table-scroll' }, [nodeTable(headers, rows)]);
+  }
 
   function checkbox(checked, label, id) {
     const input = el('input', { type: 'checkbox', checked, id: id || '' });
@@ -2393,7 +2421,7 @@
         const peer = net.peer(dev.id, list[0]);
         heading.append(el('span', { className: 'muted', textContent: peer ? `ต่อกับ ${peer.dev.name} (${peer.dev.ports[peer.port].name})` : 'ยังไม่ได้ต่อสาย', title: 'MAC ' + port.mac }));
         if (net.isClosed(port)) heading.append(el('span', { className: 'tag warn', textContent: port.off ? 'ปิด' : 'ผิดกฎ' }));
-        else if (port.stp) heading.append(el('span', { className: port.stp === 'blocked' ? 'tag warn' : 'tag', textContent: roles[port.stp] }));
+        else if (port.stp) heading.append(el('span', { className: port.stp === 'blocked' ? 'tag warn' : 'tag', textContent: new Set(Object.values(port.roles)).size > 1 ? 'ต่างกันตาม VLAN' : roles[port.stp] }));
       }
       heading.append(el('span', { className: 'heading-actions' }, [...(openDevice.many && list.length < dev.ports.length ? [all] : []), many]));
 
@@ -4912,6 +4940,7 @@
       refreshTables();
       return;
     }
+    for (const text of (net.notices || []).splice(0)) toast(text, 'error');
     recordHistory(data);
     render();
     if (openLink) renderLinkDialog();
@@ -5399,6 +5428,24 @@
     };
   }
 
+  /** โทรศัพท์ IP รับไฟจากสาย และ STP ที่แบ่งงานให้สายสองเส้น */
+  function demoVoice() {
+    const trunk = { mode: 'trunk' };
+    return {
+      devices: [
+        { id: 'a', type: 'switch', name: 'CoreA', x: -190, y: -170, stpVlans: [{ vlan: 10, priority: 4096 }], ports: [trunk, trunk, { vlan: 10 }] },
+        { id: 'b', type: 'switch', name: 'CoreB', x: 190, y: -170, stpVlans: [{ vlan: 20, priority: 4096 }], ports: [trunk, trunk, { vlan: 20 }] },
+        { id: 'c', type: 'switch', name: 'Access0', x: 0, y: 0, lldp: true, ports: [trunk, trunk, { vlan: 10, voice: 20, fast: true, bpduGuard: true }, { vlan: 10 }] },
+        demoHost('server', 'sv0', 'FileServer', -390, -60, { ip: '192.168.10.10' }),
+        demoHost('server', 'sv1', 'VoiceServer', 390, -60, { ip: '192.168.20.10' }),
+        demoHost('pc', 'ph', 'IPPhone0', -150, 130, { model: 'ipphone', power: 'poe', ip: '192.168.20.1' }),
+        demoHost('pc', 'pc0', 'PC0', -340, 190, { ip: '192.168.10.1' }),
+        { id: 'ap0', type: 'ap', name: 'AP0', x: 170, y: 130, power: 'poe' },
+      ],
+      links: [{ ...wire('a', 0, 'b', 0), cable: 'fiber', length: 300 }, wire('a', 1, 'c', 0), wire('b', 1, 'c', 1), wire('sv0', 0, 'a', 2), wire('sv1', 0, 'b', 2), wire('ph', 0, 'c', 2), wire('pc0', 0, 'ph', 1), wire('ap0', 0, 'c', 3)],
+    };
+  }
+
   const DEMOS = [
     { title: 'Hub กับ Switch', about: 'เทียบว่า Hub กระจายข้อมูล แต่ Switch ส่งตรงไปเครื่องปลายทาง', make: demoLab, tip: 'ลอง Ping จาก PC0 ไป PC5' },
     { title: 'เชื่อม 2 วง LAN ด้วย Router', about: 'ดูหน้าที่ของ Default Gateway เมื่อปลายทางอยู่คนละวง', make: demoRouter, tip: 'ลอง Ping จาก PC0 ไป PC3' },
@@ -5415,6 +5462,7 @@
     { title: 'IPv6 ข้าม Router', about: 'PC ได้ที่อยู่เองจาก Router และคุยข้ามวงโดยไม่ต้องทำ NAT', make: demoV6, tip: 'ลองพิมพ์ ipconfig แล้ว ping 2001:db8:3::10 ที่ PC0' },
     { title: 'TCP ส่งซ้ำเมื่อข้อมูลหาย', about: 'สายฝั่ง Server ทิ้งข้อมูล 25% เทียบ TCP ที่ส่งซ้ำเอง กับ Ping ที่ไม่ส่งซ้ำ', make: demoResend, tip: 'พิมพ์ curl http://192.168.1.10 ที่ PC0 หลายครั้ง แล้วเทียบกับ ping 192.168.1.10 -n 10' },
     { title: 'เว็บและ ACL ผ่าน IPv6', about: 'Router1 ห้าม Ping ไปหา Server แต่ยังเปิดเว็บได้', make: demoWeb6, tip: 'ลองพิมพ์ curl http://[2001:db8:3::10] แล้วเทียบกับ ping 2001:db8:3::10 ที่ PC0' },
+    { title: 'โทรศัพท์ IP, PoE และ STP แยก VLAN', about: 'คอมพิวเตอร์ต่อหลังโทรศัพท์ เสียงกับข้อมูลใช้สาย Trunk คนละเส้น', make: demoVoice, tip: 'เปิดแท็บ STP ของ Access0 จะเห็นว่าแต่ละ VLAN ปิดสายคนละเส้น' },
     { title: 'EtherChannel', about: 'รวม 3 สายระหว่าง Switch เป็นเส้นเดียว ใช้ได้ทุกสายโดย STP ไม่ปิด', make: demoChannel, tip: 'ลบสายระหว่าง Switch ทีละเส้น แล้ว Ping จาก PC0 ไป PC2 จะยังถึงจนเหลือสายสุดท้าย' },
     { title: 'Switch Layer 3', about: 'VLAN คุยข้ามกันผ่าน Switch ตัวเดียวโดยไม่ใช้ Router', make: demoLayer3, tip: 'ลองพิมพ์ tracert 192.168.20.1 ที่ Sales1 แล้วดูแท็บเพิ่มเติม เลือก Layer 3 ของ CoreSwitch' },
     { title: 'running-config และ startup-config', about: 'BranchB ถูกแก้ค่าโดยไม่ได้บันทึก รีบูตแล้วกลับมาใช้ได้', make: demoConfig, tip: 'PC0 Ping ไป PC1 ไม่ได้ เปิดแท็บ Config ของ BranchB เลือก “เทียบสองชุด” แล้วลองรีบูต' },

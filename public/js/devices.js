@@ -5,6 +5,7 @@
  * ในแล็บเก็บเป็น dev.model  อุปกรณ์ที่ไม่มี model คือชนิดหลักเดิม แล็บเก่าจึงเปิดได้เหมือนเดิม
  *
  * label = ชื่อในเมนู, prefix = ชื่อบนผัง (ตามด้วยเลข), tone = สีของไอคอน (คลาส tone-* ใน style.css), icon = เส้นของไอคอน
+ * watts = กำลังไฟเมื่อรับไฟจากสาย LAN (PoE) ไม่มี = รับไฟแบบนี้ไม่ได้
  * ports = จำนวนพอร์ต (ไม่เกิน 16 ตามที่เซิร์ฟเวอร์รับ), range = ระยะ Wi-Fi, data = ค่าเริ่มต้นตอนวาง, words = คำค้นเพิ่ม
  * ไฟล์นี้ไม่ยุ่งกับ DOM และหน้าผู้สอนโหลดด้วย
  */
@@ -60,7 +61,7 @@
       icon: 'M-13-10v20M13-10v20M-9 0h18M-5-4l-4 4 4 4M5-4l4 4-4 4',
     },
     outdoor: {
-      type: 'ap', group: 'network', tone: 'ap', label: 'เสา Wi-Fi ภายนอก', prefix: 'OutdoorAP', range: 520,
+      type: 'ap', watts: 25, group: 'network', tone: 'ap', label: 'เสา Wi-Fi ภายนอก', prefix: 'OutdoorAP', range: 520,
       about: 'Access Point ที่ส่งสัญญาณไกลเป็นสองเท่าของรุ่นปกติ', words: 'outdoor access point antenna เสาอากาศ',
       icon: 'M-6 13l6-16 6 16M-3.500 7h7M-10-12a12 12 0 0 0 0 15M10-12a12 12 0 0 1 0 15M0-5h.1',
     },
@@ -91,8 +92,8 @@
       icon: 'M-14-10h28v17h-28zM-7 12h14',
     },
     ipphone: {
-      type: 'pc', group: 'user', tone: 'pc', label: 'โทรศัพท์ IP', prefix: 'IPPhone', data: { dhcp: true },
-      about: 'โทรศัพท์ตั้งโต๊ะที่ต่อสาย LAN และรับ IP อัตโนมัติ ใช้ฝึกแยก VLAN ของเสียง', words: 'ip phone voip voice',
+      type: 'pc', watts: 7, ports: 2, group: 'user', tone: 'pc', label: 'โทรศัพท์ IP', prefix: 'IPPhone', data: { dhcp: true },
+      about: 'โทรศัพท์ตั้งโต๊ะที่ต่อสาย LAN และรับ IP อัตโนมัติ มีช่อง pc ให้คอมพิวเตอร์ต่อผ่าน ใช้ฝึก Voice VLAN และ PoE', words: 'ip phone voip voice',
       icon: 'M-13-11h26v7h-6v-2.500H-7V-4h-6zM-7 0H7l5 12h-24zM0 6h.1',
     },
     thin: {
@@ -143,12 +144,12 @@
     },
     /* ---------- อุปกรณ์อัจฉริยะ ---------- */
     iotgw: {
-      type: 'ap', group: 'smart', tone: 'smart', label: 'IoT Gateway', prefix: 'IoTGateway', data: { ssid: IOT },
+      type: 'ap', watts: 10, group: 'smart', tone: 'smart', label: 'IoT Gateway', prefix: 'IoTGateway', data: { ssid: IOT },
       about: 'ปล่อย Wi-Fi ชื่อ NetLab-IoT ให้อุปกรณ์อัจฉริยะแยกจาก Wi-Fi ปกติ', words: 'hub access point wifi',
       icon: 'M-12 3h24v9h-24zM-7 7.500h.1M0 7.500h7M-9-6a13 13 0 0 1 18 0M-4-1.500a6 6 0 0 1 8 0',
     },
     camera: {
-      type: 'server', group: 'smart', tone: 'smart', label: 'กล้องวงจรปิด', prefix: 'Camera', data: web('ภาพสดจากกล้อง'),
+      type: 'server', watts: 13, group: 'smart', tone: 'smart', label: 'กล้องวงจรปิด', prefix: 'Camera', data: web('ภาพสดจากกล้อง'),
       about: 'กล้อง IP ต่อสาย LAN ตั้ง IP เองแล้วเปิดดูภาพผ่านเว็บได้', words: 'ip camera cctv',
       icon: 'M-13-9L8-5 6 4l-21-4zM-3 3v9h-9M8-1h5',
     },
@@ -173,7 +174,7 @@
       icon: 'M-14-10h28V1h-28zM-9-4H9M-7 6v5M0 6v6M7 6v5',
     },
     scanner: {
-      type: 'pc', group: 'smart', tone: 'smart', label: 'เครื่องสแกนเข้างาน', prefix: 'Scanner', data: { dhcp: true },
+      type: 'pc', watts: 6, group: 'smart', tone: 'smart', label: 'เครื่องสแกนเข้างาน', prefix: 'Scanner', data: { dhcp: true },
       about: 'เครื่องลงเวลาหน้าประตู ต่อสาย LAN และรับ IP อัตโนมัติ', words: 'access control finger ลายนิ้วมือ บัตร',
       icon: 'M-9-13H9v26H-9zM-4-8h8v8h-8zM-4 6h8',
     },

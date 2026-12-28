@@ -246,6 +246,7 @@ h2, h3, p { margin: 0; }
 .link text.loss { fill: var(--bad); font-weight: 600; }
 .link .lamp.down { fill: var(--bad); }
 .link .lamp.blocked { fill: #f08a00; }
+.link.fiber .wire { stroke: var(--wifi); stroke-width: 3; }
 .link.wifi { pointer-events: none; }
 .link.wifi .wire { stroke: var(--wifi); stroke-width: 2.5; stroke-dasharray: 3 7; stroke-linecap: round; }
 .wifi-range { fill: var(--wifi-soft); stroke: var(--wifi); stroke-width: 1.5; stroke-dasharray: 6 6; pointer-events: none; }
@@ -264,7 +265,7 @@ h2, h3, p { margin: 0; }
 .packet.tls rect { fill: var(--tls); }
 .packet.ndp rect, .packet.icmpv6 rect, .packet.dhcpv6 rect { fill: var(--ipv6); }
 .packet.esp rect { fill: var(--vpn); }
-.packet.rip rect, .packet.ospf rect, .packet.bgp rect { fill: var(--routing); }
+.packet.rip rect, .packet.ospf rect, .packet.bgp rect, .packet.cdp rect, .packet.lldp rect { fill: var(--routing); }
 .badge circle { stroke: var(--packet-line); stroke-width: 2; }
 .badge path { fill: none; stroke: var(--packet-line); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
 .badge.accept circle { fill: var(--ok); }
@@ -351,7 +352,7 @@ h2, h3, p { margin: 0; }
 .guard-row input:not([type=checkbox]) { width: 8.5rem; padding: 6px 8px; border: 1px solid var(--field-line); border-radius: var(--r); background: var(--field); font-family: var(--mono); }
 .guard-row { flex-wrap: wrap; }
 .zone-list { margin: 0.5rem 0; flex-wrap: wrap; }
-.k-rip, .k-ospf, .k-bgp { color: var(--routing); font-weight: 600; }
+.k-rip, .k-ospf, .k-bgp, .k-cdp, .k-lldp { color: var(--routing); font-weight: 600; }
 .k-icmp { color: var(--icmp); font-weight: 600; }
 .r-accept { color: var(--ok); }
 .r-drop, .r-lost { color: var(--bad); }
@@ -433,6 +434,7 @@ h2, h3, p { margin: 0; }
 .port-table .data-table { min-width: 680px; }
 .port-table .data-table th, .port-table .data-table td { padding: 4px 6px; }
 .port-table input[type="number"] { width: 70px; }
+#l2-storm input[type="number"] { width: 96px; }
 .port-table .tag { white-space: nowrap; }
 .port-table input:disabled { opacity: .4; }
 .port-cell { display: flex; flex-direction: column; font-family: var(--mono); line-height: 1.25; }
@@ -469,6 +471,7 @@ h2, h3, p { margin: 0; }
 .room-members li { padding: 3px 11px; border-radius: 12px; background: var(--chip); overflow-wrap: anywhere; }
 .router-form input[id^="f-cost-"] { width: 72px; }
 .router-form td:last-child { white-space: nowrap; }
+.routing-row input[type="number"] { width: 6.5rem; padding: 6px 8px; border: 1px solid var(--field-line); border-radius: var(--r); background: var(--field); font-family: var(--mono); }
 .routing-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 6px; }
 .lesson-card header small { min-width: 0; overflow-wrap: anywhere; color: var(--ink-soft); }
 .lesson-list { display: grid; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }
@@ -557,6 +560,7 @@ body { grid-template-columns: minmax(0, 1fr); }
 .toasts { right: auto; bottom: 0; left: 0; max-width: min(100vw, 1000px); transform: none; }
 .toast { padding: 6px 16px; border-radius: 0 9px 0 0; font-weight: 700; line-height: 20px; box-shadow: none; }
 .toast:not(:last-child) { display: none; }
+.toast.error:has(+ .toast.ok) { display: block; } /* คำเตือนต้องไม่ถูกข้อความ บันทึกแล้ว บัง */
 
 .icon-button svg { display: block; width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .file-actions .icon-button { padding: 6px 7px; }

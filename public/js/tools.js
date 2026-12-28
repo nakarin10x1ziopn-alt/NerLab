@@ -132,7 +132,7 @@
   function endpointsOf(net) {
     const list = [];
     for (const dev of net.devices.values()) {
-      if (NL.isHost(dev)) list.push({ key: dev.id + '|', dev, iface: null, ip: dev.ip, mask: dev.mask, port: 0, tag: 0, up: net.isUp(dev.ports[0]) });
+      if (NL.isHost(dev)) list.push({ key: dev.id + '|', dev, iface: null, ip: dev.ip, mask: dev.mask, port: 0, tag: dev.voiceVlan || 0, up: net.isUp(dev.ports[0]) });
       else if (NL.isRouter(dev)) for (const x of net.ifaces(dev)) list.push({ key: `${dev.id}|${x.key}`, dev, iface: x, ip: x.ip, mask: x.mask, port: x.port, tag: x.vlan, up: Boolean(x.link) });
     }
     return list;
@@ -165,12 +165,13 @@
         seen.add(mark);
         const at = peer.dev;
         if (NL.isHost(at)) {
-          if (!from.tag) join(at.id + '|');
+          if (peer.port === 0 ? from.tag === (at.voiceVlan || 0) : !at.voiceVlan && !from.tag) join(at.id + '|');
+          if (NL.isPhone(at) && !from.tag) queue.push({ dev: at, port: 1 - peer.port, tag: 0 }); // คอมพิวเตอร์ที่ต่อหลังโทรศัพท์
         } else if (at.type === 'router') join(`${at.id}|${peer.port}.${from.tag}`);
         else if (at.type === 'switch') {
           const port = at.ports[peer.port];
-          const vlan = port.stp === 'blocked' ? 0 : NL.vlanIn(port, from.tag);
-          if (!vlan) continue;
+          const vlan = NL.vlanIn(port, from.tag);
+          if (!vlan || net.stpBlocks(port, vlan)) continue;
           if (at.layer3) join(`${at.id}|v.${vlan}`);
           spread(at, vlan, peer.port);
         } else at.ports.forEach((p, index) => {
@@ -271,11 +272,11 @@
       const closed = ends.filter((x) => net.isClosed(x.dev.ports[x.index]));
       for (const x of closed) {
         const port = x.dev.ports[x.index];
-        add('bad', x.dev, `พอร์ต ${port.name} (ไป ${other(x)}) ${port.off ? 'ปิดอยู่' : 'ถูก Port Security ปิด'}`, port.off ? 'เปิดพอร์ตในหน้าตั้งค่า หรือใช้คำสั่ง no shutdown' : 'แก้เครื่องที่ผิดกฎ แล้วเปิดพอร์ตใหม่ในแท็บความปลอดภัย เลือก Port Security');
+        add('bad', x.dev, `พอร์ต ${port.name} (ไป ${other(x)}) ${port.off ? 'ปิดอยู่' : net.tripText(port)}`, port.off ? 'เปิดพอร์ตในหน้าตั้งค่า หรือใช้คำสั่ง no shutdown' : 'แก้ต้นเหตุก่อน แล้วกดเปิดพอร์ตใหม่ในหน้าตั้งค่า Switch');
       }
       if (!closed.length) {
         const odd = ends.find((x) => net.portIssue(x.dev, x.index));
-        if (odd) add('bad', odd.dev, `พอร์ต ${odd.dev.ports[odd.index].name} (ไป ${other(odd)}): ${net.portIssue(odd.dev, odd.index)}`, 'ตั้งค่าพอร์ตสองฝั่งของสายให้ตรงกัน');
+        if (odd) add('bad', odd.dev, `พอร์ต ${odd.dev.ports[odd.index].name} (ไป ${other(odd)}): ${net.portIssue(odd.dev, odd.index)}`, net.layer2Issue(odd.dev, odd.index) ? 'ดูชนิดและความยาวของสาย (ดับเบิลคลิกที่สาย) ความเร็ว ไฟเลี้ยง และ Guard ของพอร์ตนี้' : 'ตั้งค่าพอร์ตสองฝั่งของสายให้ตรงกัน');
       }
       if (link.loss) add(link.loss === 100 ? 'bad' : 'warn', ends[0].dev, `สายไป ${ends[1].dev.name} ${link.loss === 100 ? 'เสีย' : `ทิ้งข้อมูล ${link.loss}%`}`, 'ดับเบิลคลิกที่สาย แล้วเปลี่ยนสายใหม่', link.id);
     }

@@ -386,8 +386,10 @@
   /* ---------- ค่าทั้งหมดในรูปคำสั่ง ---------- */
   const commonConfig = (port) => [...(port.desc ? [`set port ${port.name} desc ${port.desc}`] : []), ...(port.off ? [`set port ${port.name} down`] : [])];
 
+  const nearbyConfig = (dev) => [...(dev.cdp ? [] : ['set cdp off']), ...(dev.lldp ? ['set lldp on'] : [])];
+
   function routerConfig(net, dev) {
-    const lines = [`set name ${dev.name}`, ...dev.zones.map((x) => `add zone ${x}`)];
+    const lines = [`set name ${dev.name}`, ...nearbyConfig(dev), ...dev.zones.map((x) => `add zone ${x}`)];
     for (const iface of net.ifaces(dev)) {
       const port = dev.ports[iface.port];
       if (iface.ip) lines.push(`set ip ${iface.name} ${iface.ip}/${NL.prefixLength(iface.mask)}`);
@@ -398,7 +400,7 @@
       if (!iface.vlan && port.cost !== 10) lines.push(`set cost ${iface.name} ${port.cost}`);
       lines.push(...extraConfig(iface.name, iface));
     }
-    for (const port of dev.ports) lines.push(...commonConfig(port));
+    for (const port of dev.ports) lines.push(...NL.L2.setLines(dev, port), ...commonConfig(port));
     if (dev.routing) lines.push(`set routing ${dev.routing}`);
     if (dev.routing6) lines.push(`set routing6 ${dev.routing6}`);
     for (const x of dev.zoneRules) lines.push(`add policy ${x.from} to ${x.to} ${x.proto}`);
@@ -438,8 +440,11 @@
       if (port.group) lines.push(`${at} channel ${port.group} ${port.lacp}`);
       if (port.dhcpTrust) lines.push(`${at} trust dhcp on`);
       if (port.arpTrust) lines.push(`${at} trust arp on`);
-      lines.push(...commonConfig(port));
+      lines.push(...NL.L2.setLines(dev, port), ...commonConfig(port));
     }
+    lines.push(...nearbyConfig(dev));
+    if (dev.poeBudget !== NL.L2.POE_BUDGET) lines.push(`set poe budget ${dev.poeBudget}`);
+    for (const x of dev.stpVlans) lines.push(`set stp vlan ${x.vlan} priority ${x.priority}`);
     for (const x of dev.svis) {
       lines.push(`set ip vlan${x.vlan} ${x.ip}/${NL.prefixLength(x.mask)}`);
       if (x.helper) lines.push(`set relay vlan${x.vlan} ${x.helper}`);
@@ -471,9 +476,36 @@
   const sourceText = (x) => x.kind + (x.kind === 'bgp' ? ` AS ${x.path.join(' ')}` : x.metric === undefined ? '' : ` ${x.metric}`) + (x.inter ? ' inter-area' : '') + (x.kind === 'connected' || (x.kind === 'static' && x.distance === 1) ? '' : ` [${x.distance}]`);
   const routeState = (x) => (x.best ? 'active' : x.active ? 'backup' : 'inactive');
 
+  const NEAR_SHOW = Object.fromEntries(['cdp', 'lldp'].map((proto) => [proto, ({ net, dev }, print) => {
+    const name = proto.toUpperCase();
+    if (!dev[proto]) {
+      print(`${name} ปิดอยู่ เปิดด้วย set ${proto} on`);
+      return;
+    }
+    const rows = net.nearby(dev, proto).map((x) => {
+      const { kind, label } = NL.L2.platformOf(x.dev);
+      return [x.dev.name, dev.ports[x.port].name, x.dev.ports[x.remote].name, kind, net.ipsOf(x.dev)[0] || '-', label];
+    });
+    if (!rows.length) print(`ยังไม่พบเพื่อนบ้านที่ใช้ ${name}`);
+    else table(print, ['Device', 'Local port', 'Remote port', 'Capability', 'IP', 'Platform'], rows);
+  }]));
+
+  /** ความเร็ว Duplex และตัวนับข้อผิดพลาดของพอร์ต */
+  function showLinks({ net, dev }, print) {
+    table(print, ['Port', 'Link', 'Speed', 'Duplex', 'Cable', 'CRC', 'Late coll.'], dev.ports.map((p, i) => {
+      const deal = net.linkSpeed(dev, i);
+      const link = net.links.get(p.link);
+      const auto = (key) => (p[key] === 'auto' ? 'a-' : '');
+      return [p.name, linkState(net, p), deal ? auto('speed') + deal.speed : p.speed, deal ? auto('duplex') + deal.duplex : p.duplex, link ? `${link.cable || 'copper'} ${link.length || NL.L2.LENGTH}m` : '-', p.errors.crc, p.errors.late];
+    }));
+    notesOf(net, dev, print);
+  }
+
   const linkState = (net, port) => (net.isClosed(port) ? 'closed' : net.isUp(port) ? 'up' : 'down');
 
   const ROUTER_SHOW = {
+    ...NEAR_SHOW,
+    links: showLinks,
     ports({ net, dev }, print) {
       const rows = net.ifaces(dev).flatMap((x) => {
         const port = dev.ports[x.port];
@@ -569,6 +601,21 @@
   };
 
   const SWITCH_SHOW = {
+    ...NEAR_SHOW,
+    links: showLinks,
+    poe({ net, dev }, print) {
+      print(`PoE: ใช้ ${dev.poeUsed} จาก ${dev.poeBudget} W`);
+      table(print, ['Port', 'PoE', 'Watts', 'Device'], dev.ports.map((p, i) => {
+        const peer = net.peer(dev.id, i);
+        const dark = peer && peer.dev.dark;
+        return [p.name, p.poe ? 'auto' : 'never', p.watts || '-', peer ? `${peer.dev.name}${dark ? ` (ไม่มีไฟ: ${dark})` : ''}` : '-'];
+      }));
+    },
+    storm({ dev }, print) {
+      const rows = dev.ports.filter((p) => p.storm || p.raGuard).map((p) => [p.name, p.storm || '-', p.storm ? p.stormAction : '-', p.stormSeen.dropped, p.raGuard ? 'on' : 'off', p.fakes.ra]);
+      if (!rows.length) print('ยังไม่มีพอร์ตที่เปิด Storm Control หรือ RA Guard เปิดด้วย set port p1 storm 20 หรือ set port p1 raguard on');
+      else table(print, ['Port', 'Limit', 'Action', 'Dropped', 'RA Guard', 'RA dropped'], rows);
+    },
     ports({ net, dev }, print) {
       table(print, ['Port', 'Link', 'Mode', 'VLAN', 'STP', 'Peer'], dev.ports.map((p, i) => [p.name, linkState(net, p), p.mode, p.mode === 'trunk' ? `${p.allowed || 'all'}${p.native === 1 ? '' : ` native ${p.native}`}` : p.vlan, p.stp || '-', peerText(net, dev, i)]));
       notesOf(net, dev, print);
@@ -584,13 +631,19 @@
       if (!dev.macTable.size) print('ตารางยังว่าง Switch จะเรียนรู้เมื่อมีเฟรมวิ่งผ่าน');
       else table(print, ['MAC', 'VLAN', 'Port'], [...dev.macTable.values()].map((x) => [x.mac, x.vlan, dev.ports[x.port].name]));
     },
-    stp({ net, dev }, print) {
+    stp({ net, dev }, print, words) {
       if (!dev.stp) {
         print('STP ปิดอยู่ เปิดด้วย set stp on');
         return;
       }
-      print(`Priority ${dev.priority}${dev.isRoot ? ' เครื่องนี้เป็น Root Bridge' : ''}`);
-      table(print, ['Port', 'Role', 'Peer'], dev.ports.map((p, i) => [p.name, p.stp || '-', peerText(net, dev, i)]).filter((row) => row[1] !== '-'));
+      const vlan = words && words[0] === 'vlan' ? Number(words[1]) : Number(words && words[0]);
+      const trees = dev.stpTrees.filter((x) => !vlan || x.vlan === vlan);
+      if (!trees.length) print(vlan ? `VLAN ${vlan} ไม่มีพอร์ตที่ใช้งานอยู่` : 'ยังไม่มีพอร์ตที่ใช้งานอยู่');
+      for (const x of trees) {
+        print(`VLAN ${x.vlan}  Priority ${x.priority}  ${x.root ? 'เครื่องนี้เป็น Root Bridge' : `Root คือ ${x.rootName} (Priority ${x.rootPriority}) Cost ${x.cost} ทาง ${dev.ports[x.rootPort].name}`}`);
+        table(print, ['Port', 'Role', 'State', 'Type', 'Peer'], dev.ports.map((p, i) => [p.name, p.roles[x.vlan], p.roles[x.vlan] === 'blocked' ? 'discarding' : 'forwarding', p.fast ? 'edge' : 'p2p', peerText(net, dev, i)]).filter((row) => row[1]));
+      }
+      for (const p of dev.ports) if (p.stpIssue) print(`${p.name}: ${p.stpIssue}`);
     },
     security({ dev }, print) {
       const rows = dev.ports.filter((p) => p.secure.on).map((p) => [p.name, `${p.secure.macs.length + p.guard.macs.size}/${p.secure.max}`, p.secure.action, p.guard.count, p.guard.tripped ? 'closed' : 'ok', p.guard.last || '-']);
@@ -663,6 +716,8 @@
       net.updateDevice(dev.id, {});
       return text ? `คำอธิบายของ ${port.name}: ${text}` : `ล้างคำอธิบายของ ${port.name} แล้ว`;
     }
+    const done = NL.L2.setPort(net, dev, port, action, raw[2]);
+    if (done) return done.text || fail(done.error);
     return null;
   }
 
@@ -689,11 +744,13 @@
     else fail('วิธีใช้: ' + SECURITY_USAGE);
   }
 
-  const PORT_USAGE = 'set port <พอร์ต> ตามด้วย up, down, desc <ข้อความ>, access <vlan>, trunk, allowed <vlan|all>, native <vlan>, security ..., trust ... หรือ channel ...';
+  const PORT_USAGE = 'set port <พอร์ต> ตามด้วย up, down, desc <ข้อความ>, access <vlan>, trunk, allowed <vlan|all>, native <vlan>, security ..., trust ..., channel ... หรือ speed, duplex, mdix, poe, voice, portfast, bpduguard, bpdufilter, guard, stpcost, storm, stormaction, raguard, cdp, lldp';
 
   const ROUTER_SET = {
+    cdp: (ctx, words) => setNearby(ctx, 'cdp', words),
+    lldp: (ctx, words) => setNearby(ctx, 'lldp', words),
     name: (ctx, words) => setName(ctx, words),
-    port: (ctx, [name, action], raw) => commonPort(ctx, ctx.dev.ports[portIndex(ctx.dev, name)], action, raw) || fail('วิธีใช้: set port <พอร์ต> up|down หรือ set port <พอร์ต> desc <ข้อความ>'),
+    port: (ctx, [name, action], raw) => commonPort(ctx, ctx.dev.ports[portIndex(ctx.dev, name)], action, raw) || fail('วิธีใช้: set port <พอร์ต> up|down, desc <ข้อความ>, speed, duplex, cdp หรือ lldp'),
     ip: (ctx, [port, value]) => (value ? setAddress(ctx, port, value) : fail('วิธีใช้: set ip <พอร์ต> <ip>/<prefix> หรือ set ip <พอร์ต> off')),
     ip6(ctx, [name, value]) {
       if (value !== 'off') fail('วิธีใช้: set ip6 <พอร์ต> off ส่วนการตั้งที่อยู่ใช้ set ip ได้ทั้ง IPv4 และ IPv6');
@@ -773,6 +830,27 @@
     acl6: (ctx, words) => setAcl(ctx, 'acl6', words),
   };
 
+  function setNearby({ net, dev, sim }, proto, [value]) {
+    oneOf(value, ['on', 'off'], `set ${proto} on|off`);
+    net.updateDevice(dev.id, { [proto]: value === 'on' });
+    const sent = value === 'on' && sim && sim.net === net ? sim.announceNearby(dev, proto) : 0;
+    return `${proto.toUpperCase()}: ${value}${sent ? ` ประกาศออกไป ${sent} พอร์ต` : ''}`;
+  }
+
+  /** Priority ของ STP เฉพาะบาง VLAN */
+  function setTree({ net, dev }, list, word, level) {
+    const usage = 'วิธีใช้: set stp vlan <เลข> priority <0-61440>|off หรือ set stp vlan <เลข> root primary|secondary';
+    const vlans = NL.parseVlans(list || '') || fail(usage);
+    if (vlans.length > NL.LIST_MAX) fail(`ตั้งได้ครั้งละไม่เกิน ${NL.LIST_MAX} VLAN`);
+    if (word === 'root' ? !['primary', 'secondary'].includes(level) : word !== 'priority') fail(usage);
+    if (word === 'priority' && level !== 'off' && !NL.L2.validPriority(level)) fail('Priority ต้องเป็นเลข 0 ถึง 61440 ที่หารด้วย 4096 ลงตัว');
+    const others = dev.stpVlans.filter((x) => !vlans.includes(x.vlan));
+    const fresh = level === 'off' ? [] : vlans.map((vlan) => ({ vlan, priority: word === 'root' ? net.rootPriority(dev, vlan, level) : Number(level) }));
+    if (others.length + fresh.length > NL.LIST_MAX) fail(`ตั้งแยกได้ไม่เกิน ${NL.LIST_MAX} VLAN`);
+    net.updateDevice(dev.id, { stpVlans: [...others, ...fresh].sort((a, b) => a.vlan - b.vlan) });
+    return fresh.length ? `Priority ของ VLAN ${list}: ${[...new Set(fresh.map((x) => x.priority))].join(', ')}` : `VLAN ${list} กลับไปใช้ Priority ${dev.priority}`;
+  }
+
   const SWITCH_SET = {
     name: (ctx, words) => setName(ctx, words),
     port(ctx, [name, action, ...rest], raw) {
@@ -850,7 +928,15 @@
       needLayer3(ctx.dev);
       return ROUTER_SET.routing(ctx, words);
     },
-    stp({ net, dev }, [value]) {
+    cdp: (ctx, words) => setNearby(ctx, 'cdp', words),
+    lldp: (ctx, words) => setNearby(ctx, 'lldp', words),
+    poe({ net, dev }, [word, value]) {
+      if (word !== 'budget') fail('วิธีใช้: set poe budget <วัตต์> ส่วนการเปิดปิดรายพอร์ตใช้ set port p1 poe on|off');
+      net.updateDevice(dev.id, { poeBudget: wholeNumber(value, 0, NL.L2.POE_MAX, 'กำลังไฟ') });
+      return `จ่ายไฟได้รวม ${dev.poeBudget} W ใช้อยู่ ${dev.poeUsed} W`;
+    },
+    stp({ net, dev }, [value, list, word, level]) {
+      if (value === 'vlan') return setTree({ net, dev }, list, word, level);
       oneOf(value, ['on', 'off'], 'set stp on|off');
       for (const d of net.devices.values()) d.macTable.clear();
       net.updateDevice(dev.id, { stp: value === 'on' });
@@ -1032,7 +1118,7 @@
   const HELP = {
     router: [
       'ดูสถานะ',
-      '  show ports | routes | arp | acl | nat | neighbors | standby | bgp | zones | vpn | config',
+      '  show ports | links | cdp | lldp | routes | arp | acl | nat | neighbors | standby | bgp | zones | vpn | config',
       'ทดสอบ',
       '  ping <ip> [จำนวน]     tracert <ip>',
       'ตั้งค่า (ใช้ได้ทั้ง IPv4 และ IPv6)',
@@ -1042,6 +1128,7 @@
       '  add route 192.168.3.0/24 via 10.0.1.2 distance 200     (ทางสำรอง ยิ่งเลขน้อยยิ่งถูกเลือกก่อน)',
       '  set routing off|rip|ospf     set cost lan1 10     set area lan1 1     set passive lan1 on|off',
       '  set port lan1 up|down     set port lan1 desc <ข้อความ>',
+      '  set port lan1 speed auto|10|100|1000     set port lan1 duplex auto|full|half     set cdp|lldp on|off',
       '  set nat lan1 inside|outside|off     set relay lan1 <ip>|off',
       '  add forward 8080 to 192.168.1.10:80     remove forward 8080',
       '  add static 192.168.1.10 to 203.0.113.10     remove static 192.168.1.10',
@@ -1067,12 +1154,21 @@
     ],
     switch: [
       'ดูสถานะ',
-      '  show ports | vlan | mac | stp | security | channel | snooping | inspection | config',
+      '  show ports | links | vlan | mac | stp [vlan] | poe | cdp | lldp | storm | security | channel | snooping | inspection | config',
       'พอร์ตและ VLAN',
       '  set port p1 up|down     set port p1 desc <ข้อความ>',
       '  set port p1 access 10     set vlan 10 name <ชื่อ>     remove vlan 10',
       '  set port p8 trunk     set port p8 allowed 10,20|all     set port p8 native 99',
-      '  set stp on|off     set priority 4096',
+      'สาย ไฟเลี้ยง และเสียง',
+      '  set port p1 speed auto|10|100|1000     set port p1 duplex auto|full|half     set port p1 mdix on|off',
+      '  set port p1 poe on|off     set poe budget 120     set port p1 voice 20|off',
+      '  set cdp on|off     set lldp on|off     set port p1 cdp|lldp on|off',
+      'STP (แยกตาม VLAN)',
+      '  set stp on|off     set priority 4096     set stp vlan 10 priority 4096|off',
+      '  set stp vlan 10 root primary|secondary     set port p1 stpcost 10|auto',
+      '  set port p1 portfast|bpduguard|bpdufilter on|off     set port p1 guard root|loop|off',
+      'กันข้อมูลท่วมและ Router ปลอม',
+      '  set port p1 storm 20|off     set port p1 stormaction drop|shutdown     set port p1 raguard on|off',
       'Port Security',
       '  set port p1 security on|off     set port p1 security max 2',
       '  set port p1 security action shutdown|restrict|protect',

@@ -412,6 +412,42 @@
         { on: 'server-gateway6', look: 'Server ได้รับคำขอแล้วส่งคำตอบกลับไปได้หรือไม่ ดูแท็บ IPv6 ของ Server', where: 'DMZServer แท็บ IPv6', answer: 'Default Gateway ของ IPv6 ที่ DMZServer เป็น 2001:db8:2::9 ต้องเป็น 2001:db8:2::1', apply: (lab) => { at(lab, 'sv0').v6.gateway = '2001:db8:2::9'; } },
       ],
     },
+    {
+      key: 'access',
+      title: 'ชั้นสายและ Switch',
+      about: 'สาย ความเร็ว PoE, Voice VLAN และ Guard',
+      lab: () => {
+        const ports = (first) => [...first, {}, {}, {}, {}, {}, {}, {}, {}].slice(0, 7).concat({ mode: 'trunk' });
+        return {
+          devices: [
+            box('switch', 'sw0', 'Switch0', -210, -120, { priority: 4096, ports: ports([{ vlan: 10, voice: 20, fast: true, bpduGuard: true }, { vlan: 10 }]) }),
+            box('switch', 'sw1', 'Switch1', 230, -120, { ports: ports([{ vlan: 10 }, { vlan: 20 }]) }),
+            pc('ph', 'IPPhone0', -310, 40, '192.168.20.1', '', { model: 'ipphone', power: 'poe' }), pc('pc0', 'PC0', -400, 180, '192.168.10.1'),
+            box('ap', 'ap0', 'AP0', -90, 60, { power: 'poe' }), { ...host('laptop')('lp0', 'Laptop0', -60, 210, '192.168.10.2'), dhcp: false, wifi: { ssid: 'NetLab-WiFi', password: '' } },
+            server('sv0', 'FileServer', 150, 90, '192.168.10.10'), server('sv1', 'VoiceServer', 340, 90, '192.168.20.10'),
+          ],
+          links: [{ ...wire('sw0', 7, 'sw1', 7), cable: 'fiber', length: 400 }, wire('ph', 0, 'sw0', 0), wire('pc0', 0, 'ph', 1), wire('ap0', 0, 'sw0', 1), wire('sv0', 0, 'sw1', 0), wire('sv1', 0, 'sw1', 1)],
+        };
+      },
+      goal: 'โทรศัพท์และ Access Point รับไฟจาก Switch0 คอมพิวเตอร์ต่อหลังโทรศัพท์ ข้อมูลอยู่ VLAN 10 เสียงอยู่ VLAN 20 และสองตึกห่างกัน 400 เมตร',
+      tasks: [
+        ['PC0 Ping ไป FileServer ได้', (c) => c.reach('pc0', 'sv0')],
+        ['โทรศัพท์ Ping ไป VoiceServer ได้', (c) => c.reach('ph', 'sv1')],
+        ['Laptop0 ใช้ Wi-Fi และ Ping ไป FileServer ได้', (c) => c.reach('lp0', 'sv0')],
+        ['ไม่มีสายที่ทำให้ข้อมูลเสีย', (c) => [...c.net.links.values()].every((l) => l.wireless || (!l.loss && !l.state.fault && !l.state.flaw))],
+      ],
+      faults: [
+        { on: 'trunk-cable', look: 'ข้ามตึกไม่ได้เลย ให้ดับเบิลคลิกดูสถานะของสายระหว่าง Switch', where: 'สายระหว่าง Switch0 กับ Switch1', answer: 'สายระหว่างตึกยาว 400 เมตรแต่เป็นทองแดง ต้องเป็นไฟเบอร์', apply: (lab) => { delete lab.links[0].cable; } },
+        { on: 'trunk-cable', look: 'พอร์ตระหว่าง Switch ไม่ขึ้น ใช้ show interfaces counters errors เทียบความเร็วของสองฝั่ง', where: 'พอร์ต p8 ของ Switch0 และ Switch1', answer: 'p8 ของ Switch0 ตั้งไว้ 100 Mbps แต่ Switch1 ตั้ง 1000 ให้เป็น auto ทั้งคู่', apply: (lab) => { at(lab, 'sw0').ports[7].speed = 100; at(lab, 'sw1').ports[7].speed = 1000; } },
+        { on: 'server-port', look: 'ใช้งานได้แต่ข้อมูลเสียเป็นบางครั้ง ให้ดู Duplex ของพอร์ตที่ไป FileServer', where: 'Switch1 พอร์ต p1', answer: 'p1 ของ Switch1 ตั้ง 100 Full ตายตัว FileServer จึงเดาเป็น Half ให้ตั้งเป็น auto', apply: patchPort('sw1', 0, { speed: 100, duplex: 'full' }) },
+        { on: 'poe', look: 'โทรศัพท์กับทุกเครื่องที่ต่อผ่านมันดับพร้อมกัน ใช้ show power inline ที่ Switch0', where: 'Switch0 พอร์ต p1', answer: 'p1 ของ Switch0 ปิดการจ่ายไฟ (power inline never) ให้เปิดเป็น auto', apply: patchPort('sw0', 0, { poe: false }) },
+        { on: 'poe', look: 'อุปกรณ์บางตัวไม่มีไฟ ใช้ show power inline ดูกำลังไฟรวม', where: 'Switch0 แท็บพอร์ต เลือก PoE และเสียง', answer: 'กำลังไฟรวมของ Switch0 เหลือ 10 W ไม่พอให้ Access Point ต้องได้อย่างน้อย 20 W', apply: patch('sw0', { poeBudget: 10 }) },
+        { on: 'voice', look: 'คอมพิวเตอร์ใช้ได้แต่โทรศัพท์ใช้ไม่ได้ ให้ดู Voice VLAN', where: 'Switch0 พอร์ต p1', answer: 'Voice VLAN ของ p1 เป็น 30 ต้องเป็น 20', apply: patchPort('sw0', 0, { voice: 30 }) },
+        { on: 'voice', look: 'โทรศัพท์รู้เลข VLAN จากใคร ลองดู show cdp neighbors ที่ Switch0', where: 'Switch0 แท็บเพิ่มเติม เลือก เพื่อนบ้าน', answer: 'Switch0 ปิด CDP และ LLDP โทรศัพท์จึงไม่รู้ Voice VLAN ให้เปิดอย่างน้อยหนึ่งตัว', apply: patch('sw0', { cdp: false }) },
+        { on: 'guard', look: 'พอร์ตระหว่าง Switch ถูกปิดเอง ให้อ่านเหตุผลในหน้าพอร์ต', where: 'Switch1 พอร์ต p8', answer: 'p8 ของ Switch1 เปิด BPDU Guard ทั้งที่ต่อกับ Switch0 ให้ปิด BPDU Guard แล้วเปิดพอร์ตใหม่', apply: patchPort('sw1', 7, { bpduGuard: true }) },
+        { on: 'guard', look: 'สายปกติแต่ STP ไม่ให้ข้อมูลผ่าน ใช้ show spanning-tree ที่ Switch1', where: 'Switch1 พอร์ต p8', answer: 'p8 ของ Switch1 เปิด Root Guard ทั้งที่เป็นทางไปหา Root Bridge ให้เลิกใช้', apply: patchPort('sw1', 7, { stpGuard: 'root' }) },
+      ],
+    },
   ];
 
   const MAX_FAULTS = 3;

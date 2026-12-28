@@ -211,7 +211,7 @@
       const link = linkLocal(mac);
       const dns = dev.v6.leaseDns || dev.v6.dns || '';
       if (mode === 'static') return { addr, prefix, gateway, dns, link };
-      const router = this.routersOnSegment(dev, { port: 0, vlan: 0 }, true)
+      const router = this.routersOnSegment(dev, { port: 0, vlan: dev.voiceVlan || 0 }, true, true)
         .map((x) => x.iface)
         .filter((iface) => iface.ip6 && iface.prefix6 === 64)
         .sort((a, b) => (a.ip6 < b.ip6 ? -1 : 1))[0];

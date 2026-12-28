@@ -14,8 +14,6 @@
   const PING_TICKS = 400;       // เวลารอคำตอบ Ping (ต้องนานกว่า ARP ของ Router ทุกตัวระหว่างทางรวมกัน)
   const DEFAULT_TTL = 128;
   const WIFI_RANGE = 260;       // ระยะสัญญาณ Wi-Fi (หน่วยบนแคนวาส)
-  const STP_COST = 19;
-  const CHANNEL_COST = [19, 19, 12, 9, 8]; // STP Cost เมื่อรวม 1 ถึง 4 สายเป็น EtherChannel
   const CHANNEL_GROUPS = 4;
   const CHANNEL_MODES = ['active', 'passive', 'on'];
   const SECURE_ACTIONS = ['shutdown', 'restrict', 'protect'];
@@ -26,7 +24,7 @@
   const RESEND_TICKS = 100;     // TCP รอคำตอบครั้งแรกเท่านี้ก่อนส่งซ้ำ แล้วรอนานขึ้นเท่าตัวทุกครั้ง (Exponential Backoff)
   const TCP_TRIES = 5;          // จำนวนครั้งที่ส่งทั้งหมด รวมครั้งแรก
   const LOSS_LEVELS = [0, 5, 10, 25, 100]; // สายทิ้งข้อมูลกี่เปอร์เซ็นต์ (100 = สายเสีย ไม่มีอะไรผ่านได้)
-  const LOSS_SAFE = ['ARP', 'NDP', 'DHCP', 'DHCPV6', 'RIP', 'OSPF', 'BGP']; // สายที่ยังไม่เสียสนิทไม่ทิ้งเฟรมกลุ่มนี้
+  const LOSS_SAFE = ['ARP', 'NDP', 'DHCP', 'DHCPV6', 'RIP', 'OSPF', 'BGP', 'CDP', 'LLDP']; // สายที่ยังไม่เสียสนิทไม่ทิ้งเฟรมกลุ่มนี้
   const RIP_MAX_HOPS = 15;
   const ROUTING_GROUP = { rip: '224.0.0.9', ospf: '224.0.0.5' };
   const ROUTING_MAC = { rip: '01:00:5e:00:00:09', ospf: '01:00:5e:00:00:05' };
@@ -43,7 +41,7 @@
   /* ชนิดอุปกรณ์                                                          */
   /* ------------------------------------------------------------------ */
   const DEVICE_TYPES = {
-    pc: { label: 'PC', prefix: 'PC', ports: 1, portName: () => 'eth0' },
+    pc: { label: 'PC', prefix: 'PC', ports: 1, portName: (i) => (i ? 'pc' : 'eth0') },
     hub: { label: 'Hub', prefix: 'Hub', ports: 8, portName: (i) => 'p' + (i + 1) },
     switch: { label: 'Switch', prefix: 'Switch', ports: 8, portName: (i) => 'p' + (i + 1) },
     router: { label: 'Router', prefix: 'Router', ports: 4, portName: (i) => 'lan' + (i + 1) },
@@ -246,14 +244,20 @@
 
   /** เฟรมที่เข้าพอร์ตนี้อยู่ใน VLAN ไหน  tag 0 = ไม่มี Tag  คืน 0 ถ้าพอร์ตไม่รับ */
   function vlanIn(port, tag) {
-    if (port.mode === 'access') return tag && tag !== port.vlan ? 0 : port.vlan;
+    if (port.mode === 'access') {
+      if (tag && tag === port.voice) return tag;
+      return tag && tag !== port.vlan ? 0 : port.vlan;
+    }
     const vlan = tag || port.native;
     return trunkAllows(port, vlan) ? vlan : 0;
   }
 
   /** Tag ที่ต้องใส่เมื่อส่งออกพอร์ตนี้ (0 = ไม่มี Tag)  คืน null ถ้าพอร์ตไม่อยู่ใน VLAN นี้ */
   function vlanOut(port, vlan) {
-    if (port.mode === 'access') return port.vlan === vlan ? 0 : null;
+    if (port.mode === 'access') {
+      if (port.vlan === vlan) return 0;
+      return port.voice && port.voice === vlan ? vlan : null; // เสียงของโทรศัพท์ติด Tag
+    }
     if (!trunkAllows(port, vlan)) return null;
     return vlan === port.native ? 0 : vlan;
   }
@@ -293,7 +297,7 @@
     return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : 10;
   }
 
-  const isMulticast = (mac) => mac === BROADCAST || mac.startsWith('01:00:5e') || mac.startsWith('33:33');
+  const isMulticast = (mac) => mac === BROADCAST || mac.startsWith('01:00:') || mac.startsWith('01:80:c2') || mac.startsWith('33:33');
 
   const natRole = (value) => (value === 'inside' || value === 'outside' ? value : '');
 
@@ -398,6 +402,7 @@
 
   function applySettings(dev, src) {
     NL.V6.applySettings(dev, src);
+    NL.L2.applySettings(dev, src);
     if (dev.type === 'note') {
       dev.text = text(src.text).slice(0, NOTE_LIMIT);
       dev.color = isHex(src.color) ? src.color.toLowerCase() : NOTE_COLORS.includes(src.color) ? src.color : NOTE_COLORS[0];
@@ -463,12 +468,13 @@
         commonPort(port, saved);
         port.dhcpTrust = saved.dhcpTrust === true; // พอร์ตที่ต่อไปหา DHCP Server จริง
         port.arpTrust = saved.arpTrust === true;   // พอร์ตที่ไม่ต้องตรวจ ARP
-        if (!port.fakes) port.fakes = { dhcp: 0, arp: 0, last: '' }; // จำนวนที่ทิ้งไป ไม่บันทึกลงไฟล์
+        if (!port.fakes) port.fakes = { dhcp: 0, arp: 0, ra: 0, last: '' }; // จำนวนที่ทิ้งไป ไม่บันทึกลงไฟล์
         port.stp = '';
         port.bundle = null; // {ports: [index]} เมื่อรวมเป็น EtherChannel สำเร็จ
         port.channelIssue = '';
-        // สถานะขณะทำงานของ Port Security ไม่บันทึกลงไฟล์
-        if (!port.guard || !port.secure.on) port.guard = { macs: new Set(), count: 0, tripped: false, last: '', link: port.link };
+        // สถานะขณะทำงานของ Port Security, BPDU Guard และ Storm Control ไม่บันทึกลงไฟล์
+        const keep = port.guard && (port.guard.tripped && port.guard.why !== 'security' ? { bpdu: port.bpduGuard, storm: port.storm && port.stormAction === 'shutdown' }[port.guard.why] : port.secure.on);
+        if (!keep) port.guard = { macs: new Set(), count: 0, tripped: false, why: '', last: '', link: port.link };
       });
       const names = new Map(list(src.vlans).filter((x) => Number(x.vlan) === validVlan(x.vlan) && text(x.name).trim()).map((x) => [Number(x.vlan), x.name.trim().slice(0, 24)]));
       dev.snooping = vlanSwitch(src.snooping);
@@ -533,7 +539,7 @@
   /** ค่าตั้งเฉพาะชนิดที่ต้องบันทึกลงไฟล์ */
   function exportSettings(dev) {
     const copy = (value) => JSON.parse(JSON.stringify(value));
-    const out = NL.V6.exportSettings(dev);
+    const out = { ...NL.V6.exportSettings(dev), ...NL.L2.exportSettings(dev) };
     if (isHost(dev)) Object.assign(out, { dns: dev.dns, dhcp: dev.dhcp, dhcpServer: dev.dhcpServer });
     if (dev.type === 'note') Object.assign(out, { text: dev.text, color: dev.color, look: dev.look ? { ...dev.look } : null, ...(dev.area ? { area: { ...dev.area } } : {}) });
     if (dev.type === 'laptop') out.wifi = copy(dev.wifi);
@@ -560,6 +566,7 @@
     }
     if (port.off) out.off = true;
     if (port.desc) out.desc = port.desc;
+    Object.assign(out, NL.L2.exportPort(dev, port));
     return out;
   }
 
@@ -638,10 +645,16 @@
 
     /** คำนวณสิ่งที่ขึ้นกับผังเครือข่ายใหม่ทุกครั้งที่มีการเปลี่ยนแปลง */
     refresh() {
-      this.updateWireless();
-      this.updatePorts();
-      this.computeChannels();
-      this.computeStp();
+      let again = true;
+      while (again) { // BPDU Guard ปิดพอร์ตแล้วผังเปลี่ยน จึงคำนวณใหม่ (แต่ละรอบมีพอร์ตถูกปิดเพิ่มเสมอ จึงจบแน่นอน)
+        this.computePower();
+        this.checkCables();
+        this.updateWireless();
+        this.updatePorts();
+        this.computeChannels();
+        again = this.computeStp();
+      }
+      this.computeVoice();
       this.computeStandby();
       this.computeRouting();
       this.computeV6();
@@ -816,7 +829,7 @@
       }
       for (const link of list(clip.links)) {
         try {
-          this.addLinkSilent({ a: { dev: map.get(link.a.dev), port: link.a.port }, b: { dev: map.get(link.b.dev), port: link.b.port }, loss: link.loss });
+          this.addLinkSilent({ a: { dev: map.get(link.a.dev), port: link.a.port }, b: { dev: map.get(link.b.dev), port: link.b.port }, loss: link.loss, cable: link.cable, length: link.length });
         } catch (err) {
           console.warn('ข้ามสายที่ต่อไม่ได้', link, err);
         }
@@ -830,7 +843,7 @@
       return dev.ports.findIndex((p) => !p.link && !p.wireless);
     }
 
-    addLink(idA, idB, portA, portB, linkId, loss) {
+    addLink(idA, idB, portA, portB, linkId, loss, cable) {
       const a = this.devices.get(idA);
       const b = this.devices.get(idB);
       if (!a || !b) throw new Error('ไม่พบอุปกรณ์');
@@ -843,7 +856,7 @@
       if (pb < 0 || !b.ports[pb]) throw new Error(`${b.name} ไม่มีพอร์ตว่างแล้ว`);
       if (a.ports[pa].link) throw new Error(`พอร์ต ${a.ports[pa].name} ของ ${a.name} ถูกใช้แล้ว`);
       if (b.ports[pb].link) throw new Error(`พอร์ต ${b.ports[pb].name} ของ ${b.name} ถูกใช้แล้ว`);
-      const link = { id: linkId || uid('l'), a: { dev: a.id, port: pa }, b: { dev: b.id, port: pb }, loss: LOSS_LEVELS.includes(loss) ? loss : 0 };
+      const link = { id: linkId || uid('l'), a: { dev: a.id, port: pa }, b: { dev: b.id, port: pb }, loss: LOSS_LEVELS.includes(loss) ? loss : 0, ...NL.L2.cableSettings(cable) };
       a.ports[pa].link = link.id;
       b.ports[pb].link = link.id;
       this.links.set(link.id, link);
@@ -871,23 +884,23 @@
     }
 
     /* ---------- สถานะพอร์ต ---------- */
-    /** พอร์ตใช้งานได้จริงหรือไม่: ต่อสายแล้ว และไม่มีปลายไหนถูกปิด */
+    /** พอร์ตใช้งานได้จริงหรือไม่: ต่อสายที่ใช้ได้แล้ว และไม่มีปลายไหนถูกปิด */
     isUp(port) {
       const link = port.link && this.links.get(port.link);
-      return Boolean(link) && [link.a, link.b].every((end) => {
+      return Boolean(link) && !(link.state && link.state.fault) && [link.a, link.b].every((end) => {
         const dev = this.devices.get(end.dev);
         return dev && !this.isClosed(dev.ports[end.port]);
       });
     }
 
-    /** พอร์ตถูกปิดด้วยคำสั่ง หรือถูก Port Security ปิด */
+    /** พอร์ตถูกปิดด้วยคำสั่ง หรือถูกปิดเพราะผิดกฎ */
     isClosed(port) {
       return Boolean(port.off || (port.guard && port.guard.tripped));
     }
 
     /** ล้างสถานะ Port Security ของพอร์ต (เปิดพอร์ตที่ถูกปิดกลับมาด้วย) */
     resetGuard(port) {
-      Object.assign(port.guard, { count: 0, tripped: false, last: '' });
+      Object.assign(port.guard, { count: 0, tripped: false, why: '', last: '' });
       port.guard.macs.clear();
     }
 
@@ -911,11 +924,13 @@
     portIssue(dev, index) {
       const port = dev.ports[index];
       if (port.off) return 'ปิดอยู่';
-      if (port.guard && port.guard.tripped) return 'ถูกปิดเพราะผิดกฎ Port Security';
+      if (port.guard && port.guard.tripped) return this.tripText(port);
       const peer = this.peer(dev.id, index);
       if (!peer) return '';
       const other = peer.dev.ports[peer.port];
       if (this.isClosed(other)) return 'ปลายอีกด้านปิดอยู่';
+      const layer2 = this.layer2Issue(dev, index);
+      if (layer2) return layer2;
       if (dev.type !== 'switch') return '';
       if (port.channelIssue) return port.channelIssue;
       if (peer.dev.type !== 'switch') return '';
@@ -951,7 +966,7 @@
       const taken = new Set();
       const setup = (x) => {
         const port = x.dev.ports[x.index];
-        return port.mode === 'trunk' ? `trunk ${port.native} ${port.allowed}` : `access ${port.vlan}`;
+        return port.mode === 'trunk' ? `trunk ${port.native} ${port.allowed}` : `access ${port.vlan} ${port.voice}`;
       };
       for (const { sides, links } of [...found.values()].sort((x, y) => y.links.length - x.links.length || (x.sides.join() < y.sides.join() ? -1 : 1))) {
         const clash = sides.some((side) => taken.has(side));
@@ -1051,7 +1066,7 @@
 
     /** พอร์ตของ Switch พาเฟรมของ VLAN นี้ได้ในตอนนี้หรือไม่ */
     carries(port, vlan) {
-      return this.isUp(port) && port.stp !== 'blocked' && vlanOut(port, vlan) !== null;
+      return this.isUp(port) && !this.stpBlocks(port, vlan) && vlanOut(port, vlan) !== null;
     }
 
     /** หาอุปกรณ์อื่นที่ใช้ IP นี้อยู่ */
@@ -1129,11 +1144,11 @@
 
     /* ---------- RIP / OSPF ---------- */
     /** ทางเข้าออกของ Router อื่นที่อยู่ใน Broadcast Domain เดียวกัน (เดินผ่าน Hub, Switch, AP ตามกติกา VLAN และ STP) */
-    routersOnSegment(dev, iface, any) {
+    routersOnSegment(dev, iface, any, ra) { // ra = นับเฉพาะทางที่ Router Advertisement เดินมาถึงได้
       const found = [];
       const seen = new Set();
       const spread = (at, vlan, except) => at.ports.forEach((p, index) => {
-        if (index !== except && this.carries(p, vlan)) queue.push({ dev: at, port: index, tag: vlanOut(p, vlan) });
+        if (index !== except && !(ra && p.raGuard) && this.carries(p, vlan)) queue.push({ dev: at, port: index, tag: vlanOut(p, vlan) });
       });
       const queue = iface.svi ? [] : [{ dev, port: iface.port, tag: iface.vlan }];
       if (iface.svi) spread(dev, iface.vlan, -1);
@@ -1149,12 +1164,12 @@
         if (at.type === 'router') {
           const hit = this.ifaces(at).find((x) => x.port === peer.port && x.vlan === from.tag);
           if (hit && (any || hit.ip) && at !== dev) found.push({ dev: at, iface: hit });
-        } else if (at.type === 'hub' || at.type === 'ap') {
+        } else if (at.type === 'hub' || at.type === 'ap' || (NL.isPhone(at) && !from.tag)) {
           for (const x of others()) queue.push({ dev: at, port: x.index, tag: from.tag });
         } else if (at.type === 'switch') {
           const port = at.ports[peer.port];
-          const vlan = port.stp === 'blocked' ? 0 : vlanIn(port, from.tag);
-          if (!vlan) continue;
+          const vlan = vlanIn(port, from.tag);
+          if (!vlan || this.stpBlocks(port, vlan)) continue;
           const svi = at !== dev && this.ifaces(at).find((x) => x.vlan === vlan);
           if (svi && !found.some((x) => x.dev === at && x.iface.key === svi.key)) found.push({ dev: at, iface: svi });
           spread(at, vlan, peer.port);
@@ -1387,7 +1402,7 @@
     /* ---------- Wi-Fi: จับคู่ Laptop กับ Access Point ที่ใกล้ที่สุดซึ่ง SSID และรหัสผ่านตรงกัน ---------- */
     apsInRange(dev) {
       return [...this.devices.values()]
-        .filter((d) => d.type === 'ap')
+        .filter((d) => d.type === 'ap' && !d.dark)
         .map((ap) => ({ ap, distance: Math.hypot(ap.x - dev.x, ap.y - dev.y) }))
         .filter((x) => x.distance <= wifiRange(x.ap))
         .sort((a, b) => a.distance - b.distance);
@@ -1430,81 +1445,6 @@
       return { ok: false, text: 'Access Point มีเครื่องเชื่อมต่อเต็มแล้ว' };
     }
 
-    /* ---------- STP: หาพอร์ตที่ต้องปิดเพื่อไม่ให้เกิดวงรอบ ---------- */
-    computeStp() {
-      // Hub, Access Point และ Switch ที่ปิด STP ไม่คุย STP จึงนับสายที่ต่อกับมันเป็นช่วงเดียวกัน
-      const parent = new Map([...this.links.keys()].map((id) => [id, id]));
-      const find = (id) => {
-        let root = id;
-        while (parent.get(root) !== root) root = parent.get(root);
-        return root;
-      };
-      const bridges = [];
-      for (const dev of this.devices.values()) {
-        if (dev.type === 'switch' && dev.stp) {
-          bridges.push({ dev, id: String(dev.priority).padStart(5, '0') + dev.ports[0].mac, root: '', cost: 0, rootPort: -1 });
-        } else if (dev.type === 'hub' || dev.type === 'ap' || dev.type === 'switch') {
-          const links = dev.ports.filter((p) => this.isUp(p)).map((p) => p.link);
-          links.slice(1).forEach((id) => parent.set(find(id), find(links[0])));
-        }
-        // สายใน EtherChannel เดียวกันคือเส้นเดียวในสายตาของ STP
-        for (const port of dev.ports) if (port.bundle) parent.set(find(port.link), find(dev.ports[port.bundle.ports[0]].link));
-      }
-      const main = (port, index) => (port.bundle ? port.bundle.ports[0] : index);
-      const counts = (port, index) => this.isUp(port) && main(port, index) === index;
-      const costOf = (port) => (port.bundle ? CHANNEL_COST[Math.min(4, port.bundle.ports.length)] : STP_COST);
-      const segments = new Map();
-      for (const bridge of bridges) {
-        bridge.root = bridge.id;
-        bridge.dev.ports.forEach((port, index) => {
-          if (!counts(port, index)) return;
-          const key = find(port.link);
-          if (!segments.has(key)) segments.set(key, []);
-          segments.get(key).push({ bridge, index });
-        });
-      }
-      const offer = (x) => [x.bridge.root, x.bridge.cost, x.bridge.id, x.index];
-      for (let round = 0; round <= bridges.length; round++) {
-        const next = bridges.map((bridge) => {
-          let best = [bridge.id, 0, '', 0, -1];
-          bridge.dev.ports.forEach((port, index) => {
-            if (!counts(port, index)) return;
-            for (const other of segments.get(find(port.link))) {
-              if (other.bridge === bridge) continue;
-              const [root, cost, id, otherPort] = offer(other);
-              const candidate = [root, cost + costOf(port), id, otherPort, index];
-              if (compareKeys(candidate, best) < 0) best = candidate;
-            }
-          });
-          return best;
-        });
-        next.forEach((best, i) => {
-          [bridges[i].root, bridges[i].cost] = best;
-          bridges[i].rootPort = best[4];
-        });
-      }
-      let changed = false;
-      for (const dev of this.devices.values()) {
-        if (dev.type !== 'switch') continue;
-        const bridge = bridges.find((b) => b.dev === dev);
-        dev.isRoot = Boolean(bridge && bridge.root === bridge.id);
-        dev.ports.forEach((port, index) => {
-          let role = '';
-          if (bridge && this.isUp(port)) {
-            const at = main(port, index);
-            const best = [...segments.get(find(port.link))].sort((a, b) => compareKeys(offer(a), offer(b)))[0];
-            if (at === bridge.rootPort) role = 'root';
-            else role = best.bridge === bridge && best.index === at ? 'designated' : 'blocked';
-          }
-          if (role !== port.stp) changed = true;
-          port.stp = role;
-        });
-      }
-      if (changed) {
-        for (const dev of this.devices.values()) if (dev.type === 'switch') dev.macTable.clear();
-      }
-    }
-
     /** ปลายอีกด้านของสายที่ต่อกับ dev:port */
     peer(devId, portIdx) {
       const dev = this.devices.get(devId);
@@ -1526,7 +1466,9 @@
         if (dev.type === 'switch') {
           for (const port of dev.ports) {
             this.resetGuard(port);
-            port.fakes = { dhcp: 0, arp: 0, last: '' };
+            port.fakes = { dhcp: 0, arp: 0, ra: 0, last: '' };
+            port.errors = { crc: 0, late: 0 };
+            port.stormSeen = { from: 0, count: 0, dropped: 0 };
           }
         }
       }
@@ -1547,7 +1489,7 @@
         format: 1,
         savedAt: new Date().toISOString(),
         devices: [...this.devices.values()].map(exportDevice),
-        links: [...this.links.values()].filter((l) => !l.wireless).map((l) => ({ id: l.id, a: { ...l.a }, b: { ...l.b }, ...(l.loss ? { loss: l.loss } : {}) })),
+        links: [...this.links.values()].filter((l) => !l.wireless).map((l) => ({ id: l.id, a: { ...l.a }, b: { ...l.b }, ...(l.loss ? { loss: l.loss } : {}), ...NL.L2.cableSettings(l) })),
       };
     }
 
@@ -1646,6 +1588,7 @@
         const current = this.links.get(id);
         if (current) {
           current.loss = LOSS_LEVELS.includes(l.loss) ? l.loss : 0;
+          NL.L2.setCable(current, l);
           continue;
         }
         try {
@@ -1676,7 +1619,7 @@
       const saved = this.listeners;
       this.listeners = new Set();
       try {
-        return this.addLink(l.a.dev, l.b.dev, l.a.port, l.b.port, l.id, l.loss);
+        return this.addLink(l.a.dev, l.b.dev, l.a.port, l.b.port, l.id, l.loss, l);
       } finally {
         this.listeners = saved;
       }
@@ -1736,6 +1679,7 @@
       if (f.routing.op === 'hello') return `${name} Hello${area} จาก ${f.ip.src}`;
       return `${name} ${f.routing.op === 'summary' ? 'Summary LSA' : 'LSA'}${area} ของ ${f.routing.origin} (${f.routing.routes.length} วง)`;
     }
+    if (f.kind === 'CDP' || f.kind === 'LLDP') return NL.L2.describe(f);
     if (f.kind === 'BGP') return `BGP Update จาก AS ${f.routing.as} (${f.routing.routes.length} วง)`;
     return f.kind;
   }
@@ -1842,10 +1786,11 @@
     /* ---------- การส่ง ---------- */
     /** สายเส้นนี้ทำให้เฟรมหายหรือไม่ */
     losesFrame(link, frame) {
-      if (!link.loss || (link.loss < 100 && LOSS_SAFE.includes(frame.kind))) return false;
+      const loss = Math.max(link.loss || 0, (link.state && link.state.flaw) || 0);
+      if (!loss || (loss < 100 && LOSS_SAFE.includes(frame.kind))) return false;
       const count = (this.lossCount.get(link.id) || 0) + 1;
       this.lossCount.set(link.id, count);
-      return steadyRandom(`${link.id}#${count}`) * 100 < link.loss;
+      return steadyRandom(`${link.id}#${count}`) * 100 < loss;
     }
 
     /** portIdx -1 = ส่งจาก SVI ของ Switch Layer 3 เข้า VLAN ใน frame.vlan */
@@ -1864,6 +1809,9 @@
         return false;
       }
       const copy = cloneFrame(frame);
+      if (dev.voiceVlan && portIdx === 0 && frame.src === dev.ports[0].mac) copy.vlan = dev.voiceVlan; // โทรศัพท์ติด Tag ให้เสียงของตัวเอง
+      const lost = this.losesFrame(peer.link, frame);
+      if (lost) this.countError(peer.link, peer.dev, peer.port);
       copy.hops = (frame.hops || 0) + 1;
       this.queue.push({
         frame: copy,
@@ -1873,7 +1821,7 @@
         toPort: peer.port,
         linkId: peer.link.id,
         tick: this.tick + (delay || 1),
-        lost: this.losesFrame(peer.link, frame),
+        lost,
       });
       this.kick();
       return true;
@@ -1987,6 +1935,8 @@
       let result;
       if (!this.net.isUp(dev.ports[item.toPort])) result = { action: 'drop', note: `พอร์ต ${dev.ports[item.toPort].name} ปิดไปแล้วระหว่างที่เฟรมกำลังมา จึงไม่ได้รับ` };
       else if (item.lost) result = { action: 'lost', note: `เฟรมหายระหว่างทาง ไปไม่ถึง ${dev.name} ผู้ส่งไม่รู้ตัวจนกว่าจะรอคำตอบจนหมดเวลา${item.frame.tcp ? ' ซึ่ง TCP จะส่งซ้ำให้เอง' : ''}` };
+      else if ((item.frame.kind === 'CDP' || item.frame.kind === 'LLDP') && dev.type !== 'hub') result = this.nearbyReceive(dev, item.toPort, item.frame);
+      else if (NL.isPhone(dev)) result = this.phoneReceive(dev, item.toPort, item.frame);
       else if (isHost(dev)) result = this.hostReceive(dev, item.toPort, item.frame);
       else if (dev.type === 'hub') result = this.hubReceive(dev, item.toPort, item.frame);
       else if (dev.type === 'ap') result = this.apReceive(dev, item.toPort, item.frame);
@@ -2036,17 +1986,20 @@
     switchReceive(dev, inPort, frame) {
       const port = dev.ports[inPort];
       if (port.stp === 'blocked') {
-        return { action: 'drop', note: `พอร์ต ${port.name} ถูก STP ปิดไว้เพื่อกันวงรอบ จึงไม่รับเฟรม` };
+        return { action: 'drop', note: `พอร์ต ${port.name} ถูก STP ปิดไว้เพื่อกันวงรอบ จึงไม่รับเฟรม${port.stpIssue ? ` (${port.stpIssue})` : ''}` };
       }
       const from = port.bundle ? port.bundle.ports[0] : inPort; // สายใน EtherChannel นับเป็นพอร์ตเดียว
-      if (port.mode === 'access' && frame.vlan && frame.vlan !== port.vlan) {
+      if (port.mode === 'access' && frame.vlan && frame.vlan !== port.vlan && frame.vlan !== port.voice) {
         return { action: 'drop', note: `เฟรมติด Tag VLAN ${frame.vlan} แต่พอร์ต ${port.name} เป็น Access VLAN ${port.vlan} จึงทิ้ง` };
       }
       const vlan = vlanIn(port, frame.vlan || 0);
       if (!vlan) return { action: 'drop', note: `Trunk ${port.name} ไม่ได้อนุญาต VLAN ${frame.vlan || port.native} (อนุญาตเฉพาะ ${port.allowed}) จึงทิ้ง` };
+      if (this.net.stpBlocks(port, vlan)) return { action: 'drop', note: `พอร์ต ${port.name} ถูก STP ปิดไว้ใน VLAN ${vlan} เพื่อกันวงรอบ จึงไม่รับเฟรม` };
+      const storm = this.stormCheck(dev, port, frame);
+      if (storm) return { action: 'drop', note: storm };
       const refused = this.guardPort(dev, port, frame.src);
       if (refused) return { action: 'drop', note: refused };
-      const usesVlan = vlan !== 1 || dev.ports.some((p) => p.mode === 'trunk' || p.vlan !== 1);
+      const usesVlan = vlan !== 1 || dev.ports.some((p) => p.mode === 'trunk' || p.vlan !== 1 || p.voice);
       const place = usesVlan ? ` ใน VLAN ${vlan}` : '';
       const notes = [];
       const srcKey = vlan + '|' + frame.src;
@@ -2138,6 +2091,7 @@
         if (q.op === 'ack' && frame.dst === q.chaddr) this.bindHost(dev, vlan, q.chaddr, q.yiaddr);
         if (q.op === 'release' && frame.src === q.chaddr) this.bindHost(dev, vlan, q.chaddr, '');
       }
+      if (frame.kind === 'NDP' && frame.ndp.op === 'ra' && port.raGuard) return refuse('ra', `RA Guard: ${port.name} ต่อกับเครื่องทั่วไป แต่มีประกาศของ Router (${frame.ndp.network}/${frame.ndp.prefix}) จึงทิ้ง`);
       if (frame.kind === 'ARP' && coversVlan(dev.inspection, vlan) && !port.arpTrust) {
         const { senderIp, senderMac } = frame.arp;
         const known = senderMac === frame.src && [...dev.bindings, ...dev.arpAllow].some((x) => x.vlan === vlan && x.mac === senderMac && x.ip === senderIp);
@@ -2196,9 +2150,8 @@
         this.emit('tables', { devId: dev.id });
         return `${why} จึงทิ้งและนับไว้ ${guard.count} ครั้ง`;
       }
-      guard.tripped = true;
+      this.net.tripPort(dev, port, 'security');
       this.net.emit('change', { what: 'port-state', id: dev.id });
-      this.emit('warning', { text: `${dev.name} ปิดพอร์ต ${port.name} เพราะผิดกฎ Port Security` });
       return `${why} จึงปิดพอร์ตนี้ ต้องเปิดใหม่ด้วยตัวเอง`;
     }
 
@@ -2225,7 +2178,7 @@
       if (frame.dst !== myMac && frame.dst !== BROADCAST && !frame.dst.startsWith('33:33')) {
         return { action: 'drop', note: `MAC ปลายทาง ${frame.dst} ไม่ใช่ของเครื่องนี้ จึงทิ้งเฟรม` };
       }
-      if (frame.vlan) return { action: 'drop', note: `เฟรมติด Tag VLAN ${frame.vlan} ซึ่งเครื่องทั่วไปอ่านไม่ได้ (ต่อกับพอร์ต Trunk อยู่)` };
+      if (frame.vlan) return { action: 'drop', note: `เฟรมติด Tag VLAN ${frame.vlan} ซึ่งเครื่องทั่วไปอ่านไม่ได้ (ต่อกับพอร์ต Trunk หรือพอร์ตที่มี Voice VLAN)` };
       if (frame.kind === 'DHCP') return this.dhcpReceive(dev, frame);
       if (isV6(frame)) return this.v6Receive(dev, inPort, frame);
       if (!dev.ip) return { action: 'drop', note: 'เครื่องนี้ยังไม่มี IP จึงไม่ตอบ' };
@@ -3310,6 +3263,7 @@
   NL.areaSize = areaSize;
   NL.noteLook = noteLook;
   NL.NOTE_DEFAULT = NOTE_DEFAULT;
+  NL.isMulticast = isMulticast;
   NL.vlanIn = vlanIn;
   NL.vlanOut = vlanOut;
   NL.parseIp = parseIp;
