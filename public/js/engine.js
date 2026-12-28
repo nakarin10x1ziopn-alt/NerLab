@@ -34,7 +34,7 @@
   const LIST_MAX = 50;          // จำนวนรายการสูงสุดของ NAT แบบ Static, การจอง IP และเพื่อนบ้าน BGP
   const ZONE_MAX = 10;          // จำนวน Zone ของ Firewall ต่อเครื่อง
   const VPN_MAX = 10;           // จำนวนอุโมงค์ VPN ต่อเครื่อง
-  const ACL_KINDS = ['icmp', 'dns', 'dhcp', 'http', 'https', 'esp', 'ssh', 'telnet', 'snmp', 'syslog', 'ntp', 'tftp', 'radius', 'tacacs'];
+  const ACL_KINDS = ['icmp', 'dns', 'dhcp', 'http', 'https', 'esp', 'ssh', 'telnet', 'snmp', 'syslog', 'ntp', 'tftp', 'radius', 'tacacs', 'smtp', 'pop3', 'ftp'];
   const MAX_QUEUE = 400;        // จำนวนเฟรมที่วิ่งพร้อมกันได้สูงสุด (กัน Broadcast Storm)
 
   /* ------------------------------------------------------------------ */
@@ -409,6 +409,7 @@
     NL.V6.applySettings(dev, src);
     NL.L2.applySettings(dev, src);
     NL.Mgmt.applySettings(dev, src);
+    NL.Apps.applySettings(dev, src);
     if (dev.type === 'note') {
       dev.text = text(src.text).slice(0, NOTE_LIMIT);
       dev.color = isHex(src.color) ? src.color.toLowerCase() : NOTE_COLORS.includes(src.color) ? src.color : NOTE_COLORS[0];
@@ -450,9 +451,11 @@
           records: list(dns.records)
             .filter((x) => text(x.name) && (parseIp(x.ip) !== null || NL.V6.normal(x.ip)))
             .map((x) => ({ name: normalName(x.name), ip: x.ip })),
+          extra: NL.Apps.extraRecords(dns.extra), // CNAME, MX, NS, PTR
         },
         web: { on: Boolean(web.on), port: validPort(web.port) || 80, title: text(web.title, 'ยินดีต้อนรับ').slice(0, 200), https: Boolean(web.https), cert: normalName(text(web.cert)).slice(0, 100) },
         ...NL.Mgmt.serviceSettings(src.services),
+        mail: NL.Apps.mailSettings(src.services && src.services.mail),
       };
       dev.offers6 = new Map();
       dev.offers = new Map(); // IP ที่เสนอไปแล้วแต่ยังไม่ได้ยืนยัน: mac -> ip
@@ -546,7 +549,7 @@
   /** ค่าตั้งเฉพาะชนิดที่ต้องบันทึกลงไฟล์ */
   function exportSettings(dev) {
     const copy = (value) => JSON.parse(JSON.stringify(value));
-    const out = { ...NL.V6.exportSettings(dev), ...NL.L2.exportSettings(dev), ...NL.Mgmt.exportSettings(dev) };
+    const out = { ...NL.V6.exportSettings(dev), ...NL.L2.exportSettings(dev), ...NL.Mgmt.exportSettings(dev), ...NL.Apps.exportSettings(dev) };
     if (isHost(dev)) Object.assign(out, { dns: dev.dns, dhcp: dev.dhcp, dhcpServer: dev.dhcpServer });
     if (dev.type === 'note') Object.assign(out, { text: dev.text, color: dev.color, look: dev.look ? { ...dev.look } : null, ...(dev.area ? { area: { ...dev.area } } : {}) });
     if (dev.type === 'laptop') out.wifi = copy(dev.wifi);
@@ -634,6 +637,7 @@
     constructor() {
       this.devices = new Map();
       this.links = new Map();
+      this.tests = []; // ชุดทดสอบที่เก็บไปกับแล็บ (suite.js)
       this.listeners = new Set();
       this.routingVersion = 0; // เพิ่มเมื่อผลของ RIP/OSPF เปลี่ยน
       this.routingState = '';
@@ -1499,6 +1503,7 @@
         savedAt: new Date().toISOString(),
         devices: [...this.devices.values()].map(exportDevice),
         links: [...this.links.values()].filter((l) => !l.wireless).map((l) => ({ id: l.id, a: { ...l.a }, b: { ...l.b }, ...(l.loss ? { loss: l.loss } : {}), ...NL.L2.cableSettings(l) })),
+        ...(this.tests.length ? { tests: JSON.parse(JSON.stringify(this.tests)) } : {}),
       };
     }
 
@@ -1507,6 +1512,7 @@
       this.devices.clear();
       this.links.clear();
       this.standby.clear();
+      this.tests = NL.Suite.clean(json.tests);
       this.loading = true; // เปิดแล็บไม่ใช่เหตุการณ์ จึงไม่จดบันทึกว่าพอร์ตขึ้น
       for (const d of json.devices) {
         if (!DEVICE_TYPES[d.type]) continue;
@@ -1668,6 +1674,7 @@
       return `DHCP ${d.op.toUpperCase()}${detail ? ' ' + detail : ''}`;
     }
     if (f.kind === 'DNS') {
+      if (f.dns.type) return NL.Apps.describeDns(f.dns);
       return f.dns.op === 'query' ? `DNS ถาม: ${f.dns.name} คือ IP อะไร` : `DNS ตอบ: ${f.dns.name} = ${f.dns.ip || 'ไม่พบชื่อนี้'}`;
     }
     if (f.kind === 'HTTP') {
@@ -1693,6 +1700,7 @@
     }
     if (f.kind === 'CDP' || f.kind === 'LLDP') return NL.L2.describe(f);
     if (NL.Mgmt.KINDS[f.kind]) return NL.Mgmt.describe(f);
+    if (NL.Apps.KINDS[f.kind]) return NL.Apps.describe(f);
     if (f.kind === 'BGP') return `BGP Update จาก AS ${f.routing.as} (${f.routing.routes.length} วง)`;
     return f.kind;
   }
@@ -1734,7 +1742,7 @@
 
   /** ตัดส่วนหัวชั้น 2 ออก เหลือแพ็กเก็ตที่ Router แก้และส่งต่อได้ */
   function packetOf(f) {
-    return JSON.parse(JSON.stringify({ kind: f.kind, ip: f.ip, icmp: f.icmp, dns: f.dns, dhcp: f.dhcp, tcp: f.tcp, tls: f.tls, http: f.http, dhcp6: f.dhcp6, esp: f.esp, mg: f.mg, ssh: f.ssh, telnet: f.telnet }));
+    return JSON.parse(JSON.stringify({ kind: f.kind, ip: f.ip, icmp: f.icmp, dns: f.dns, dhcp: f.dhcp, tcp: f.tcp, tls: f.tls, http: f.http, dhcp6: f.dhcp6, esp: f.esp, mg: f.mg, ssh: f.ssh, telnet: f.telnet, app: f.app }));
   }
 
   /** แพ็กเก็ตนี้ใช้ที่อยู่ IPv6 หรือไม่ */
@@ -1770,6 +1778,9 @@
       this.listeners = new Set();
       this.animate = null;  // (batch, mode) => Promise  (ตั้งจาก UI)
       this.loopWarned = false;
+      this.passive = new Map(); // สายข้อมูล FTP ที่ Server รอรับ: devId|พอร์ต -> {verb, name}
+      this.passiveSeq = 0;
+      this.posting = new Set(); // จดหมายที่กำลังส่งต่อระหว่าง Server
       this.conns = new Map(); // การเชื่อมต่อ TCP ฝั่ง Server: devId|id -> {state: 'syn' | 'open' | 'closing', next: seq ถัดไปที่ควรได้}
       this.lossCount = new Map(); // จำนวนเฟรมที่วิ่งผ่านสายที่ทิ้งข้อมูล: linkId -> จำนวน
       this.announced = 0;     // routingVersion ล่าสุดที่ประกาศไปแล้ว
@@ -2432,21 +2443,33 @@
       const q = frame.dns;
       if (q.op === 'response') {
         this.resolveWaits(dev, frame);
+        if (q.type) return { action: 'accept', note: `ได้คำตอบแล้ว: ${NL.Apps.describeDns(q)}` };
         return { action: 'accept', note: q.ip ? `ได้คำตอบว่า ${q.name} คือ ${q.ip}` : `DNS Server ไม่รู้จักชื่อ ${q.name}` };
       }
       if (dev.type !== 'server' || !dev.services.dns.on) return { action: 'drop', note: 'เครื่องนี้ไม่ได้เปิดบริการ DNS จึงไม่ตอบ' };
       const six = isV6(frame);
       const route = six ? this.net.route6(dev, frame.ip.src) : this.net.routeTo(dev, frame.ip.src);
       if (!route) return { action: 'drop', note: `ไม่รู้เส้นทางกลับไปหา ${frame.ip.src} ให้ตั้ง Default Gateway ที่ Server` };
-      const ip = this.dnsLookup(dev, q.name, q.want);
-      const answer = {
-        kind: 'DNS',
-        ip: { src: frame.ip.dst, dst: frame.ip.src, ttl: DEFAULT_TTL },
-        dns: { op: 'response', id: q.id, name: q.name, ip },
+      const answer = ({ ip, answers, chain, failed }) => {
+        const packet = {
+          kind: 'DNS',
+          ip: { src: frame.ip.dst, dst: frame.ip.src, ttl: DEFAULT_TTL },
+          dns: { op: 'response', id: q.id, name: q.name, ip, ...(q.type ? { type: q.type, answers: answers || [] } : {}), ...(chain && chain.length ? { chain } : {}), ...(failed ? { failed } : {}) },
+        };
+        if (six) this.send6(dev, route, packet);
+        else this.sendPacket(dev, route, packet);
       };
-      if (six) this.send6(dev, route, answer);
-      else this.sendPacket(dev, route, answer);
-      return { action: 'accept', note: ip ? `พบ ${q.name} ในรายการ จึงตอบว่า ${ip}` : `ไม่มี ${q.name} ในรายการ จึงตอบว่าไม่พบ` };
+      const local = this.dnsLocal(dev, q);
+      if (local.ask) {
+        this.dnsSolve(dev, { name: q.name, type: q.type, want: q.want }, q.hops || 0).then((found) => {
+          if (!found.cancelled && this.net.devices.has(dev.id)) answer(found);
+        });
+        return { action: 'accept', note: `โซน ${local.zone} อยู่ที่ DNS Server ${local.ask} (ระเบียน NS) จึงไปถามต่อก่อนแล้วค่อยตอบ` };
+      }
+      answer(local);
+      if (q.type) return { action: 'accept', note: local.answers.length ? `พบระเบียน ${q.type} ${local.answers.length} รายการ จึงตอบกลับ` : `ไม่มีระเบียน ${q.type} ของ ${q.name} จึงตอบว่าไม่พบ` };
+      const alias = local.chain.length ? ` (${q.name} เป็นชื่อเล่นของ ${local.chain[local.chain.length - 1]})` : '';
+      return { action: 'accept', note: local.ip ? `พบ ${q.name} ในรายการ จึงตอบว่า ${local.ip}${alias}` : `ไม่มี ${q.name} ในรายการ จึงตอบว่าไม่พบ${alias}` };
     }
 
     /** want = '4' (A) หรือ '6' (AAAA) เมื่อผู้ถามใช้ได้แค่แบบเดียว  ไม่มีแบบนั้นก็ตอบรายการแรกที่ชื่อตรง */
@@ -2463,45 +2486,16 @@
       if (NL.V6.normal(name)) return { ip: NL.V6.normal(name) };
       if (!name) return { error: 'ไม่ได้ระบุปลายทาง' };
       if (!isHost(dev)) return { error: 'Router ไม่ได้ถาม DNS ให้ใช้ IP แทนชื่อ' };
-      const now = dev.v6now && dev.v6now.addr ? dev.v6now : null;
-      const six = Boolean(now && now.dns && !(dev.dns && dev.ip)); // ถามผ่าน IPv6 เมื่อไม่มี DNS ของ IPv4 ให้ใช้
-      const server = six ? now.dns : dev.dns;
-      if (!server) return { error: 'เครื่องนี้ยังไม่ได้ตั้ง DNS Server' };
-      if (!six && !dev.ip) return { error: 'เครื่องนี้ยังไม่มี IP' };
-      const want = dev.ip && now ? '' : now ? '6' : '4';
-      if (server === (six ? now.addr : dev.ip)) {
-        const own = dev.type === 'server' && dev.services.dns.on ? this.dnsLookup(dev, name, want) : null;
-        return own ? { ip: own } : { error: `ไม่พบชื่อ ${name}` };
-      }
-      const gen = this.generation;
-      const failed = { error: `DNS Server ${server} ไม่ตอบ` };
-      const route = !this.net.isUp(dev.ports[0]) ? null : six ? this.net.route6(dev, server) : this.net.routeTo(dev, server);
-      if (!route) return failed;
-      const id = randomId();
-      let unreachable = false;
-      await (six ? this.resolveNdp(dev, route, route.nextHop, route.src) : this.resolveArp(dev, route.nextHop, route.port)).then((mac) => {
-        unreachable = !mac;
-      });
-      if (gen !== this.generation) return { error: 'ยกเลิก (รีเซ็ตการจำลอง)', cancelled: true };
-      if (unreachable) return failed;
-      const waiting = this.waitFor(
-        dev,
-        (f) => (f.kind === 'DNS' && f.dns.op === 'response' && f.dns.id === id) || (f.icmp && f.icmp.pingId === id),
-        PING_TICKS
-      );
-      const query = { kind: 'DNS', ip: { src: six ? route.src : dev.ip, dst: server, ttl: DEFAULT_TTL }, dns: { op: 'query', id, name, want } };
-      if (six) this.send6(dev, route, query);
-      else this.sendPacket(dev, route, query);
-      const reply = await waiting;
-      if (gen !== this.generation) return { error: 'ยกเลิก (รีเซ็ตการจำลอง)', cancelled: true };
-      if (!reply || reply.kind !== 'DNS') return failed;
-      return reply.dns.ip ? { ip: reply.dns.ip } : { error: `ไม่พบชื่อ ${name}` };
+      const { dns, server, error, cancelled } = await this.askDns(dev, { name });
+      if (error) return { error, cancelled };
+      if (dns.ip) return { ip: dns.ip, chain: dns.chain || [] };
+      return { error: dns.failed ? `DNS Server ${server} ถามต่อแล้วไม่ได้คำตอบของ ${name}` : `ไม่พบชื่อ ${name}` };
     }
 
     /* ---------- TCP และเว็บ ---------- */
     /** สร้างแพ็กเก็ต TCP  flags เช่น SYN, SYN-ACK  len คือจำนวนไบต์ของข้อมูลที่แนบไป */
     tcpPacket(src, dst, tcp, data) {
-      const kind = !data ? 'TCP' : data.tls ? 'TLS' : data.ssh ? 'SSH' : data.telnet ? 'TELNET' : 'HTTP';
+      const kind = !data ? 'TCP' : data.tls ? 'TLS' : data.ssh ? 'SSH' : data.telnet ? 'TELNET' : data.app ? data.app.p : 'HTTP';
       return { kind, ip: { src, dst, ttl: DEFAULT_TTL }, tcp: { len: 0, ...tcp }, ...data };
     }
 
@@ -2525,6 +2519,7 @@
         if (frame.tls && frame.tls.op === 'server-hello') return { action: 'accept', note: `ได้ใบรับรองของ ${frame.tls.cert || '(ไม่มีชื่อ)'} ขั้นต่อไปตรวจว่าตรงกับชื่อเว็บที่เรียกหรือไม่` };
         if (frame.tls) return { action: 'accept', note: 'ถอดรหัสด้วยกุญแจที่ตกลงกันไว้ ได้หน้าเว็บแล้ว' };
         if (frame.ssh || frame.telnet) return { action: 'accept', note: frame.ssh ? 'ได้คำตอบที่เข้ารหัสไว้' : 'ได้คำตอบเป็นข้อความธรรมดา' };
+        if (frame.app) return { action: 'accept', note: `ได้คำตอบแล้ว: ${NL.Apps.describe(frame)}` };
         return { action: 'accept', note: frame.http ? 'ได้รับหน้าเว็บแล้ว' : note };
       }
       const six = isV6(frame);
@@ -2532,7 +2527,7 @@
       if (!route) return { action: 'drop', note: `ไม่รู้เส้นทางกลับไปหา ${frame.ip.src} ให้ตั้ง Default Gateway` };
       const key = dev.id + '|' + q.id;
       const conn = this.conns.get(key);
-      const service = this.webService(dev, q.server) || this.manageService(dev, q.server);
+      const service = this.webService(dev, q.server) || this.manageService(dev, q.server) || this.appService(dev, q.server);
       const open = Boolean(service);
       // SYN และ FIN กินหมายเลขลำดับ 1 หมายเลขแม้ไม่มีข้อมูล
       const next = q.seq + q.len + (q.flags === 'SYN' || q.flags.startsWith('FIN') ? 1 : 0);
@@ -2568,6 +2563,10 @@
         move('open');
         const live = this.conns.get(key);
         return this.manageData(dev, frame, live, again, answer);
+      }
+      if (q.len && ['smtp', 'pop3', 'ftp', 'ftp-data'].includes(service)) {
+        move('open');
+        return this.appData(dev, frame, service, this.conns.get(key), again, answer);
       }
       if (q.len) {
         if ((service === 'https') !== Boolean(frame.tls)) {
@@ -3059,7 +3058,7 @@
 
     /** กฎเว็บครอบ TCP ที่เปิดและปิดการเชื่อมต่อด้วย แยก HTTPS ด้วยพอร์ต 443 */
     aclKind(frame) {
-      if (frame.tcp) return { [HTTPS_PORT]: 'https', [NL.Mgmt.PORT.ssh]: 'ssh', [NL.Mgmt.PORT.telnet]: 'telnet' }[frame.tcp.server] || 'http';
+      if (frame.tcp) return { [HTTPS_PORT]: 'https', [NL.Mgmt.PORT.ssh]: 'ssh', [NL.Mgmt.PORT.telnet]: 'telnet' }[frame.tcp.server] || NL.Apps.aclKind(frame.tcp.server) || 'http';
       if (frame.kind === 'DHCPV6') return 'dhcp';
       return frame.kind.toLowerCase();
     }
@@ -3281,6 +3280,7 @@
       this.playing = false;
       this.loopWarned = false;
       this.conns.clear();
+      this.passive.clear();
       this.lossCount.clear();
       if (clearTables) this.net.clearTables();
       this.emit('reset', {});
@@ -3356,6 +3356,7 @@
   NL.ZONE_MAX = ZONE_MAX;
   NL.VPN_MAX = VPN_MAX;
   NL.ACL_KINDS = ACL_KINDS;
+  NL.PING_TICKS = PING_TICKS;
   NL.zoneName = zoneName;
   NL.coversVlan = coversVlan;
   NL.wholeIn = wholeIn;

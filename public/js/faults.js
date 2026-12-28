@@ -488,6 +488,56 @@
         { on: 'acl', look: 'Ping ข้ามวงได้ แต่บางบริการไม่ผ่าน ใช้ show access-lists ที่ Router0', where: 'Router0 แท็บ ACL', answer: 'Router0 มีกฎห้าม SSH อยู่', apply: (lab) => { at(lab, 'r0').acl = [{ action: 'deny', proto: 'ssh', src: '0.0.0.0', srcMask: '0.0.0.0', dst: '0.0.0.0', dstMask: '0.0.0.0', port: -1, vlan: 0 }]; } },
       ],
     },
+    {
+      key: 'mail',
+      title: 'อีเมลสองบริษัท',
+      about: 'อีเมลข้ามโดเมน, MX, NS, CNAME และ FTP',
+      lab: () => {
+        const account = (address, server, dns) => ({ dns, email: { address, secret: 'lab123', server } });
+        return {
+          devices: [
+            pc('pc0', 'PC0', -400, 100, '192.168.1.1', '192.168.1.254', account('somsri@a.lab', 'mail.a.lab', '192.168.1.10')), box('switch', 'sw0', 'Switch0', -300, -60),
+            server('sv0', 'ServerA', -200, 100, '192.168.1.10', '192.168.1.254', {
+              dns: '192.168.1.10',
+              services: {
+                dns: { on: true, records: [{ name: 'mail.a.lab', ip: '192.168.1.10' }, { name: 'ns.b.lab', ip: '192.168.2.10' }], extra: [{ type: 'MX', name: 'a.lab', value: 'mail.a.lab', pref: 10 }, { type: 'NS', name: 'b.lab', value: 'ns.b.lab' }] },
+                mail: { on: true, domain: 'a.lab', users: [{ name: 'somsri', secret: 'lab123' }] },
+              },
+            }),
+            box('router', 'r0', 'Router0', 0, -60, { ports: [lan('192.168.1.254'), lan('192.168.2.254')], acl: [] }),
+            box('switch', 'sw1', 'Switch1', 300, -60), pc('pc1', 'PC1', 400, 100, '192.168.2.1', '192.168.2.254', account('somchai@b.lab', 'mail.b.lab', '192.168.2.10')),
+            server('sv1', 'ServerB', 200, 100, '192.168.2.10', '192.168.2.254', {
+              dns: '192.168.2.10',
+              services: {
+                dns: { on: true, records: [{ name: 'mail.b.lab', ip: '192.168.2.10' }, { name: 'ns.a.lab', ip: '192.168.1.10' }], extra: [{ type: 'MX', name: 'b.lab', value: 'mail.b.lab', pref: 10 }, { type: 'NS', name: 'a.lab', value: 'ns.a.lab' }, { type: 'CNAME', name: 'www.b.lab', value: 'mail.b.lab' }] },
+                mail: { on: true, domain: 'b.lab', users: [{ name: 'somchai', secret: 'lab123' }] },
+                web: { on: true, port: 80, title: 'บริษัท B' }, files: { ftp: true, user: 'team', secret: 'lab123', files: [{ name: 'price.txt', text: 'ราคาสินค้า' }] },
+              },
+            }),
+          ],
+          links: [wire('pc0', 0, 'sw0', 0), wire('sv0', 0, 'sw0', 1), wire('sw0', 7, 'r0', 0), wire('r0', 1, 'sw1', 7), wire('pc1', 0, 'sw1', 0), wire('sv1', 0, 'sw1', 1)],
+        };
+      },
+      goal: 'somsri@a.lab ที่ PC0 และ somchai@b.lab ที่ PC1 (รหัส lab123 ทั้งคู่) ต้องส่งอีเมลหากันได้ทั้งสองทาง PC0 เปิดเว็บ www.b.lab ได้ และเข้า FTP ของ ServerB ด้วยผู้ใช้ team รหัส lab123 ได้',
+      tasks: [
+        ['PC0 ส่งอีเมลถึง PC1 ได้', (c) => c.mails('pc0', 'pc1')],
+        ['PC1 ส่งอีเมลถึง PC0 ได้', (c) => c.mails('pc1', 'pc0')],
+        ['PC0 เปิดเว็บ www.b.lab ได้', async (c) => Boolean(c.find('pc0')) && (await c.sim.httpGet(c.find('pc0'), 'www.b.lab', 80)).ok],
+        ['PC0 เข้า FTP ของ ServerB แล้วเห็น price.txt', async (c) => ((await c.ftpNames('pc0', '192.168.2.10', 'team', 'lab123')) || []).includes('price.txt')],
+      ],
+      faults: [
+        { on: 'mx-b', look: 'ส่งข้ามไปหา b.lab แล้วมีจดหมายแจ้งกลับ ใช้ nslookup -type=mx b.lab', where: 'ServerB แท็บ DNS ระเบียนชนิดอื่น', answer: 'MX ของ b.lab ชี้ไปชื่อที่ไม่มี ต้องเป็น mail.b.lab', apply: (lab) => { at(lab, 'sv1').services.dns.extra[0].value = 'mx1.b.lab'; } },
+        { on: 'mx-a', look: 'อีเมลจาก PC1 ไปไม่ถึง PC0 ใช้ nslookup -type=mx a.lab', where: 'ServerA แท็บ DNS ระเบียนชนิดอื่น', answer: 'MX ของ a.lab หายไป ต้องชี้ไปที่ mail.a.lab', apply: (lab) => { at(lab, 'sv0').services.dns.extra.shift(); } },
+        { on: 'ns-b', look: 'PC0 หาชื่อที่ลงท้ายด้วย b.lab ไม่เจอเลย ServerA รู้หรือไม่ว่าต้องถามใครต่อ', where: 'ServerA แท็บ DNS รายการชื่อด้านบน', answer: 'IP ของ ns.b.lab ผิด ต้องเป็น 192.168.2.10', apply: (lab) => { at(lab, 'sv0').services.dns.records[1].ip = '192.168.2.11'; } },
+        { on: 'cname', look: 'หา mail.b.lab เจอ แต่ www.b.lab ไม่เจอ ใช้ nslookup -type=cname www.b.lab', where: 'ServerB แท็บ DNS ระเบียนชนิดอื่น', answer: 'CNAME ของ www.b.lab ชี้ไปชื่อผิด ต้องเป็น mail.b.lab', apply: (lab) => { at(lab, 'sv1').services.dns.extra[2].value = 'mial.b.lab'; } },
+        { on: 'domain', look: 'จดหมายถึง ServerB แล้วแต่ถูกปฏิเสธ อ่านจดหมายแจ้งกลับที่ PC0', where: 'ServerB แท็บอีเมล', answer: 'โดเมนของ ServerB ผิด ต้องเป็น b.lab', apply: (lab) => { at(lab, 'sv1').services.mail.domain = 'bb.lab'; } },
+        { on: 'account', look: 'PC0 ส่งและรับอีเมลไม่ได้เลย อ่านข้อความผิดพลาดตอนส่ง', where: 'PC0 แท็บอีเมล', answer: 'รหัสของบัญชีที่ PC0 ผิด ต้องเป็น lab123', apply: (lab) => { at(lab, 'pc0').email.secret = 'lab321'; } },
+        { on: 'server-name', look: 'PC1 ติดต่อ Mail Server ไม่ได้ ทั้งที่ ServerB ทำงานปกติ', where: 'PC1 แท็บอีเมล', answer: 'ชื่อ Mail Server ที่ PC1 ผิด ต้องเป็น mail.b.lab', apply: (lab) => { at(lab, 'pc1').email.server = 'mail.bb.lab'; } },
+        { on: 'acl', look: 'Ping และเว็บข้ามวงได้ แต่บางบริการไม่ผ่าน ใช้ show access-lists ที่ Router0', where: 'Router0 แท็บ ACL', answer: 'Router0 ห้าม SMTP จึงส่งอีเมลข้ามบริษัทไม่ได้ ต้องลบกฎนั้น', apply: (lab) => { at(lab, 'r0').acl.push(denyAll('smtp')); } },
+        { on: 'ftp', look: 'อีเมลและเว็บใช้ได้ แต่ FTP ถูกปฏิเสธทันที', where: 'ServerB แท็บดูแลเครือข่าย หน้าไฟล์', answer: 'ServerB ปิด FTP ไว้ ต้องเปิด', apply: (lab) => { at(lab, 'sv1').services.files.ftp = false; } },
+        { on: 'gateway', look: 'PC1 ใช้ ServerB ได้ แต่ ServerB คุยข้ามวงไม่ได้', where: 'ServerB แท็บตั้งค่า', answer: 'Default Gateway ของ ServerB ผิด ต้องเป็น 192.168.2.254', apply: (lab) => { at(lab, 'sv1').gateway = '192.168.2.253'; } },
+      ],
+    },
   ];
 
   const MAX_FAULTS = 3;

@@ -24,7 +24,7 @@
   const wild = (mask) => NL.ipToStr(~NL.parseIp(mask) >>> 0);
   const side4 = (ip, mask) => (mask === '0.0.0.0' ? 'any' : mask === '255.255.255.255' ? `host ${ip}` : `${ip} ${wild(mask)}`);
   const side6 = (ip, prefix) => (prefix === 0 ? 'any' : prefix === 128 ? `host ${ip}` : `${ip}/${prefix}`);
-  const SERVICES = { esp: ['esp', 0], http: ['tcp', 80], https: ['tcp', 443], dns: ['udp', 53], dhcp: ['udp', 67], ssh: ['tcp', 22], telnet: ['tcp', 23], tacacs: ['tcp', 49], snmp: ['udp', 161], syslog: ['udp', 514], ntp: ['udp', 123], tftp: ['udp', 69], radius: ['udp', 1812] };
+  const SERVICES = { esp: ['esp', 0], http: ['tcp', 80], https: ['tcp', 443], dns: ['udp', 53], dhcp: ['udp', 67], ssh: ['tcp', 22], telnet: ['tcp', 23], tacacs: ['tcp', 49], snmp: ['udp', 161], syslog: ['udp', 514], ntp: ['udp', 123], tftp: ['udp', 69], radius: ['udp', 1812], smtp: ['tcp', 25], pop3: ['tcp', 110], ftp: ['tcp', 21] };
 
   /** กฎ ACL หนึ่งข้อในรูปคำสั่ง */
   function ruleLine(dev, rule, six) {
@@ -1151,7 +1151,7 @@
   /** ย้าย Config กับ Server  way = ผลของ parseUrl */
   function moveFile(cx, url, verb, text, done) {
     const way = NL.Mgmt.parseUrl(url);
-    if (!way) fail('เขียนที่อยู่เป็น tftp://<ip>/<ชื่อไฟล์> หรือ sftp://<ผู้ใช้>@<ip>/<ชื่อไฟล์> เช่น tftp://10.0.0.5/r1.cfg');
+    if (!way) fail('เขียนที่อยู่เป็น tftp://<ip>/<ชื่อไฟล์> หรือ sftp://<ผู้ใช้>@<ip>/<ชื่อไฟล์> (ใช้ ftp:// ก็ได้) เช่น tftp://10.0.0.5/r1.cfg');
     if (!NL.hasStack(cx.dev)) fail('เครื่องนี้ยังไม่มี IP ตั้งที่ interface vlan ก่อน');
     const go = async (next, pass) => {
       let result = null;
@@ -1163,7 +1163,7 @@
       await done(next, result.text);
     };
     if (way.proto === 'tftp') return go(cx, '');
-    if (!way.user) fail('SFTP ต้องระบุผู้ใช้ เช่น sftp://backup@10.0.0.5/r1.cfg');
+    if (!way.user) fail(`${way.proto.toUpperCase()} ต้องระบุผู้ใช้ เช่น ${way.proto}://backup@10.0.0.5/r1.cfg`);
     question(cx, 'Password: ', go, true);
     return undefined;
   }

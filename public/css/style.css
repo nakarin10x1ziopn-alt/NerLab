@@ -43,6 +43,7 @@
   --ipv6: #b3c6ff;
   --vpn: #e58fc4;
   --manage: #d9b36c;
+  --apps: #a9e0c0;
   --routing: #b2e898;
   --wifi: #d3bfff;
   --wifi-soft: rgba(190, 160, 255, .12);
@@ -118,6 +119,7 @@
   --ipv6: #4557b8;
   --vpn: #96337a;
   --manage: #7a5200;
+  --apps: #1f6b52;
   --routing: #38721a;
   --wifi: #6a3fd0;
   --wifi-soft: rgba(106, 63, 208, .09);
@@ -268,6 +270,7 @@ h2, h3, p { margin: 0; }
 .packet.ndp rect, .packet.icmpv6 rect, .packet.dhcpv6 rect { fill: var(--ipv6); }
 .packet.esp rect { fill: var(--vpn); }
 .packet.ssh rect, .packet.telnet rect, .packet.syslog rect, .packet.ntp rect, .packet.snmp rect, .packet.radius rect, .packet.tacacs rect, .packet.tftp rect { fill: var(--manage); }
+.packet.smtp rect, .packet.pop3 rect, .packet.ftp rect { fill: var(--apps); }
 .packet.rip rect, .packet.ospf rect, .packet.bgp rect, .packet.cdp rect, .packet.lldp rect { fill: var(--routing); }
 .badge circle { stroke: var(--packet-line); stroke-width: 2; }
 .badge path { fill: none; stroke: var(--packet-line); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
@@ -336,6 +339,7 @@ h2, h3, p { margin: 0; }
 .filters i.ipv6 { background: var(--ipv6); }
 .filters i.vpn { background: var(--vpn); }
 .filters i.manage { background: var(--manage); }
+.filters i.apps { background: var(--apps); }
 .filters i.routing { background: var(--routing); }
 
 .event-scroll { flex: 1; min-height: 60px; overflow-y: auto; }
@@ -353,6 +357,7 @@ h2, h3, p { margin: 0; }
 .k-tls { color: var(--tls); font-weight: 600; }
 .k-ndp, .k-icmpv6, .k-dhcpv6 { color: var(--ipv6); font-weight: 600; }
 .k-esp { color: var(--vpn); font-weight: 600; }
+.k-smtp, .k-pop3, .k-ftp { color: var(--apps); font-weight: 600; }
 .k-ssh, .k-telnet, .k-syslog, .k-ntp, .k-snmp, .k-radius, .k-tacacs, .k-tftp { color: var(--manage); font-weight: 600; }
 .guard-row input:not([type=checkbox]) { width: 8.5rem; padding: 6px 8px; border: 1px solid var(--field-line); border-radius: var(--r); background: var(--field); font-family: var(--mono); }
 .guard-row { flex-wrap: wrap; }
@@ -988,3 +993,50 @@ svg.line-icon, .icon-button svg, .tool svg, .side-fold svg, .events-fold svg { f
 .mg-file { margin: 6px 0; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
 .mg-file summary { cursor: pointer; }
 .mg-file pre { max-height: 220px; overflow: auto; margin: 8px 0; font-size: 0.85rem; white-space: pre-wrap; }
+
+/* ---------- แพ็กเก็ตตามชั้น OSI ---------- */
+.event-detail > button { margin-bottom: 10px; }
+.pk-head { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+.pk-head > div { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; }
+.pk-head strong { font-size: 17px; }
+.pk-wire { display: flex; gap: 2px; margin: 12px 0 16px; overflow-x: auto; }
+.pk-wire button { display: grid; gap: 1px; min-width: 84px; padding: 7px 10px; border: 0; border-top: 4px solid var(--tone); border-radius: 0; background: var(--sub); color: var(--ink); text-align: left; }
+.pk-wire button span { color: var(--ink-soft); font-size: 12px; }
+.pk-wire button[aria-pressed="true"] { background: var(--hover); }
+.pk-body { display: grid; grid-template-columns: minmax(210px, 270px) minmax(0, 1fr); gap: 18px; align-items: start; }
+.pk-layers { display: grid; gap: 3px; }
+.pk-layers button { display: flex; gap: 10px; align-items: center; min-height: 44px; padding: 5px 10px; border: 1px solid transparent; border-left: 4px solid var(--tone); border-radius: 0; background: var(--sub); color: var(--ink); text-align: left; }
+.pk-layers button b { width: 14px; font-variant-numeric: tabular-nums; }
+.pk-layers button span { display: grid; flex: 1; min-width: 0; }
+.pk-layers button small { color: var(--ink-soft); font-size: 12px; }
+.pk-layers button em { padding: 1px 7px; border-radius: 9px; background: var(--amber); color: var(--panel); font-size: 12px; font-style: normal; white-space: nowrap; }
+.pk-layers button[aria-pressed="true"] { border-color: var(--tone); background: var(--hover); }
+.pk-layers button.none { border-left-color: var(--line); background: none; opacity: .75; }
+.pk-layers button.none strong { font-weight: 400; }
+.pk-layers button.closed { border-left-style: dotted; }
+.l7 { --tone: var(--http); }
+.l6 { --tone: var(--tls); }
+.l5 { --tone: var(--line); }
+.l4 { --tone: var(--tcp); }
+.l3 { --tone: var(--icmp); }
+.l2 { --tone: var(--arp); }
+.l1 { --tone: var(--ink-soft); }
+.pk-fields h4 { margin: 0 0 4px; }
+.pk-fields dl { display: grid; grid-template-columns: minmax(110px, auto) minmax(0, 1fr); gap: 6px 14px; margin: 12px 0; }
+.pk-fields dt { color: var(--ink-soft); }
+.pk-fields dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; }
+.pk-fields dd.changed { color: var(--amber-deep); font-weight: 700; }
+.pk-fields dd small { display: block; color: var(--ink-soft); font-size: 13px; font-weight: 400; }
+
+/* ---------- ชุดทดสอบและอีเมล ---------- */
+.st-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.st-bar select { flex: 1 1 200px; min-width: 0; }
+.st-actions { display: flex; gap: 6px; }
+.st-pass { color: var(--ok); }
+.st-fail { color: var(--bad); }
+.letter { white-space: pre-wrap; overflow-wrap: anywhere; }
+.letter-form label:has(textarea) { flex-basis: 100%; grid-column: 1 / -1; }
+.letter-form textarea { width: 100%; padding: 9px 12px; resize: vertical; border: 1px solid var(--field-line); border-radius: var(--r); background: var(--field); color: inherit; font: inherit; }
+@media (max-width: 640px) {
+  .pk-body { grid-template-columns: minmax(0, 1fr); }
+}

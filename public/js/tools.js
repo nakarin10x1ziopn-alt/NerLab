@@ -372,6 +372,22 @@
     }
   }
 
+  /** อีเมล, FTP และระเบียน DNS ที่ชี้ไปหาชื่อซึ่งไม่มี */
+  function auditApps(net, dev, add) {
+    const { dns, mail, files } = dev.services;
+    if (mail.on) {
+      if (!dev.ip) add('bad', dev, 'เปิดอีเมลไว้ แต่ Server ยังไม่มี IP', 'ตั้ง IP ให้ Server ก่อน');
+      if (!mail.domain) add('bad', dev, 'เปิดอีเมลไว้ แต่ยังไม่ได้ตั้งโดเมน', 'ใส่โดเมนในแท็บอีเมล');
+      else if (!mail.users.length) add('warn', dev, `โดเมน ${mail.domain} ยังไม่มีผู้ใช้อีเมล`, 'เพิ่มผู้ใช้ในแท็บอีเมล');
+      if (!dev.dns) add('warn', dev, 'Mail Server ยังไม่ได้ตั้ง DNS จึงส่งอีเมลข้ามโดเมนไม่ได้', 'ใส่ DNS Server ในแท็บตั้งค่า');
+    }
+    if ((files.ftp || files.sftp) && !files.secret) add('bad', dev, 'เปิด FTP หรือ SFTP ไว้ แต่ยังไม่มีผู้ใช้และรหัส จึงเข้าไม่ได้', 'ตั้งผู้ใช้ในแท็บดูแลเครือข่าย หน้าไฟล์');
+    if (!dns.on) return;
+    const servers = [...net.devices.values()].filter((d) => d.services && d.services.dns.on);
+    const known = (name) => servers.some((d) => d.services.dns.records.some((x) => x.name === name) || d.services.dns.extra.some((x) => x.type === 'CNAME' && x.name === name));
+    for (const x of dns.extra) if (x.type !== 'PTR' && !known(x.value)) add('warn', dev, `ระเบียน ${x.type} ของ ${x.name} ชี้ไปที่ ${x.value} ซึ่งไม่มี DNS Server ใดรู้จัก`, 'เพิ่มชื่อนั้นพร้อม IP ในแท็บ DNS หรือแก้ปลายทาง');
+  }
+
   function auditServer(net, dev, known, add) {
     const { dhcp, dns } = dev.services;
     if (dhcp.on) {
@@ -379,6 +395,7 @@
       if (!dhcp.pools.length) add('warn', dev, 'เปิด DHCP ไว้ แต่ยังไม่มีช่วง IP ที่จะแจก', 'เพิ่มช่วงแจกในแท็บ DHCP');
       for (const pool of dhcp.pools) if (pool.gateway && !NL.sameSubnet(pool.start, pool.gateway, pool.mask)) add('bad', dev, `ช่วงแจก ${pool.start} ให้ Gateway ${pool.gateway} ซึ่งอยู่คนละวง`, 'แก้ Gateway ของช่วงแจกในแท็บ DHCP');
     }
+    auditApps(net, dev, add);
     if (dns.on) for (const x of dns.records) if (x.ip && !x.ip.includes(':') && !known(x.ip)) add('warn', dev, `DNS ชื่อ ${x.name} ชี้ไปที่ ${x.ip} ซึ่งไม่มีเครื่องใดใช้`, 'แก้ IP ของชื่อนี้ในแท็บ DNS');
   }
 

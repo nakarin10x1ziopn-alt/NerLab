@@ -970,7 +970,7 @@
     }
     // ใช้ e.code เพื่อให้ปุ่มลัดทำงานแม้แป้นพิมพ์เป็นภาษาไทย
     const tool = { KeyV: 'select', KeyM: 'multi', KeyC: 'cable', KeyP: 'ping', KeyD: 'delete', KeyT: 'trace', KeyS: 'service', KeyB: 'table' }[e.code];
-    const action = { KeyA: startAreaTool, KeyK: openAudit, KeyU: openSubnet, KeyI: openPlan }[e.code];
+    const action = { KeyA: startAreaTool, KeyK: openAudit, KeyU: openSubnet, KeyI: openPlan, KeyR: appsView.openSuite }[e.code];
     if (tool) setTool(tool);
     else if (action) action();
     else if (e.code === 'KeyN') addDeviceAtCenter('note');
@@ -1197,6 +1197,7 @@
   }
   $('btn-note').addEventListener('click', () => addDeviceAtCenter('note'));
   $('btn-audit').addEventListener('click', () => openAudit());
+  $('btn-suite').addEventListener('click', () => appsView.openSuite());
   $('btn-subnet').addEventListener('click', () => openSubnet());
   $('btn-plan').addEventListener('click', () => openPlan());
   /* ---------- รายการอุปกรณ์ในแท็บต่อผัง ---------- */
@@ -1370,7 +1371,7 @@
   /* แอนิเมชันข้อมูลวิ่งตามสาย                                             */
   /* ------------------------------------------------------------------ */
   function kindVisible(kind) {
-    const name = { RIP: 'routing', OSPF: 'routing', BGP: 'routing', NDP: 'ipv6', ICMPV6: 'ipv6', DHCPV6: 'dhcp', ESP: 'vpn', CDP: 'routing', LLDP: 'routing', SSH: 'manage', TELNET: 'manage', SYSLOG: 'manage', NTP: 'manage', SNMP: 'manage', RADIUS: 'manage', TACACS: 'manage', TFTP: 'manage' }[kind] || kind.toLowerCase();
+    const name = { RIP: 'routing', OSPF: 'routing', BGP: 'routing', NDP: 'ipv6', ICMPV6: 'ipv6', DHCPV6: 'dhcp', ESP: 'vpn', CDP: 'routing', LLDP: 'routing', SSH: 'manage', TELNET: 'manage', SYSLOG: 'manage', NTP: 'manage', SNMP: 'manage', RADIUS: 'manage', TACACS: 'manage', TFTP: 'manage', SMTP: 'apps', POP3: 'apps', FTP: 'apps' }[kind] || kind.toLowerCase();
     return $('filter-' + name).checked;
   }
 
@@ -1471,70 +1472,14 @@
   function showEvent(ev) {
     state.activeEvent = ev.n;
     for (const row of $('event-body').children) row.classList.toggle('active', row.dataset.n === String(ev.n));
-    const f = ev.frame;
-    const rows = [
-      ['พอร์ตที่รับ', ev.inPort],
-      ...(f.vlan ? [['VLAN Tag', f.vlan]] : []),
-      ['MAC ต้นทาง', f.src],
-      ['MAC ปลายทาง', f.dst === NL.BROADCAST ? f.dst + ' (ทุกเครื่อง)' : f.dst],
-    ];
-    if (f.kind === 'ARP') {
-      rows.push(['ARP', f.arp.op === 'request' ? 'Request (ถาม)' : 'Reply (ตอบ)']);
-      rows.push(['IP ผู้ส่ง', f.arp.senderIp]);
-      rows.push(['IP ที่ถามหา', f.arp.targetIp]);
-    } else if (f.near) {
-      rows.push(['อุปกรณ์', `${f.near.name} (${f.near.label})`], ['พอร์ตที่ส่ง', f.near.port], ['ความสามารถ', f.near.kind], ['IP', f.near.ip || '-'], ...(f.near.voice ? [['Voice VLAN', String(f.near.voice)]] : []));
-    } else {
-      rows.push(['IP ต้นทาง', f.ip.src]);
-      rows.push(['IP ปลายทาง', f.ip.dst]);
-      rows.push(['TTL', f.ip.ttl]);
-      if (NL.Mgmt.KINDS[f.kind]) rows.push(...NL.Mgmt.details(f));
-      if (f.icmp) rows.push([f.kind === 'ICMP' ? 'ICMP' : 'ICMPv6', `${NL.ICMP_NAMES[f.icmp.type]} seq ${f.icmp.seq}`]);
-      if (f.kind === 'DHCP') {
-        rows.push(['DHCP', f.dhcp.op.toUpperCase()]);
-        for (const [key, label] of [['requested', 'IP ที่ขอ'], ['yiaddr', 'IP ที่ให้'], ['mask', 'Subnet Mask'], ['gateway', 'Gateway'], ['dns', 'DNS'], ['serverId', 'Server'], ['giaddr', 'Relay']]) {
-          if (f.dhcp[key]) rows.push([label, f.dhcp[key]]);
-        }
-      }
-      if (f.dhcp6) {
-        rows.push(['DHCPv6', f.dhcp6.op.toUpperCase()]);
-        for (const [key, label] of [['addr', 'ที่อยู่'], ['dns', 'DNS'], ['serverId', 'Server'], ['relay', 'Relay']]) if (f.dhcp6[key]) rows.push([label, f.dhcp6[key]]);
-      }
-      if (f.kind === 'ESP') rows.push(['ข้างใน', 'เข้ารหัสไว้ทั้งแพ็กเก็ต เครื่องระหว่างทางไม่เห็น IP และเนื้อหาจริง']);
-      if (f.tcp) {
-        const [from, to] = NL.tcpPorts(f);
-        rows.push(['พอร์ตต้นทาง', from], ['พอร์ตปลายทาง', to], ['TCP Flags', f.tcp.flags]);
-        if (f.tcp.retry) rows.push(['ส่งซ้ำ', `ครั้งที่ ${f.tcp.retry}`]);
-        rows.push(['Sequence', f.tcp.seq], ['Acknowledge', f.tcp.ack], ['ข้อมูล', `${f.tcp.len} ไบต์`]);
-      }
-      if (f.http) rows.push(['HTTP', f.http.op === 'request' ? 'GET /' : '200 OK']);
-      if (f.tls) {
-        rows.push(['TLS', { 'client-hello': 'Client Hello', 'server-hello': 'Server Hello', data: 'Application Data' }[f.tls.op]]);
-        if (f.tls.op === 'client-hello') rows.push(['ชื่อเว็บที่เรียก', f.tls.name]);
-        else if (f.tls.op === 'server-hello') rows.push(['ใบรับรองของ', f.tls.cert || '(ไม่มีชื่อ)']);
-        else rows.push(['เนื้อหา', 'เข้ารหัสไว้ เครื่องระหว่างทางอ่านไม่ได้']);
-      }
-      if (f.ndp) {
-        rows.push(['NDP', { rs: 'Router Solicitation', ra: 'Router Advertisement', ns: 'Neighbor Solicitation', na: 'Neighbor Advertisement' }[f.ndp.op]]);
-        if (f.ndp.target) rows.push(['ที่อยู่ที่ถามหา', f.ndp.target]);
-        if (f.ndp.network) rows.push(['Prefix', `${f.ndp.network}/${f.ndp.prefix}`]);
-      }
-      if (f.routing) {
-        rows.push([f.kind, f.routing.op.toUpperCase()]);
-        if (f.kind === 'OSPF') rows.push(['Area', String(f.routing.area)]);
-        for (const x of f.routing.routes) rows.push([`${x.dest}/${x.mask ? NL.prefixLength(x.mask) : x.prefix}`, f.kind === 'BGP' ? `ผ่าน AS ${x.path.join(' ')}` : `${f.kind === 'RIP' ? 'Hop' : 'Cost'} ${x.metric}`]);
-      }
-      if (f.kind === 'DNS') {
-        rows.push(['ชื่อที่ถาม', f.dns.name]);
-        if (f.dns.op === 'response') rows.push(['คำตอบ', f.dns.ip || 'ไม่พบ']);
-      }
-    }
+    const rows = NL.Layers.summary(ev);
     const list = el('dl');
     for (const [key, value] of rows) list.append(el('dt', { textContent: key }), el('dd', { textContent: value }));
     const box = $('event-detail');
     box.replaceChildren(
       el('h4', { textContent: `${ev.from} → ${ev.to}: ${ACTION_TEXT[ev.action]}` }),
       el('p', { className: 'note', textContent: ev.note }),
+      smallButton('ดูตามชั้น OSI', () => appsView.openPacket(ev)),
       list
     );
     box.hidden = false;
@@ -1624,7 +1569,7 @@
     sim.reset(true);
     toast('ล้างรายการและตาราง ARP/MAC แล้ว');
   });
-  for (const kind of ['arp', 'icmp', 'dhcp', 'dns', 'tcp', 'tls', 'http', 'ipv6', 'vpn', 'routing']) $('filter-' + kind).addEventListener('change', rebuildEvents);
+  for (const kind of ['arp', 'icmp', 'dhcp', 'dns', 'tcp', 'tls', 'http', 'ipv6', 'vpn', 'routing', 'manage', 'apps']) $('filter-' + kind).addEventListener('change', rebuildEvents);
 
   sim.on((type, data) => {
     if (type === 'event') addEventRow(data);
@@ -1680,6 +1625,10 @@
   const layer2 = NL.layer2Ui({ net, sim, el, toast, dropdown, checkbox, textInput, smallButton, alertLine, wideTable, portCell, portIssues, savePorts, refresh: renderDeviceDialog, closeDialog: () => deviceDialog.close() });
 
   const manageView = NL.manageUi({ net, sim, el, toast, dropdown, smallButton, wideTable, gridForm, serviceToggle, refresh: renderDeviceDialog });
+  const appsView = NL.appsUi({
+    net, sim, el, toast, dropdown, smallButton, wideTable, gridForm, serviceToggle, refresh: renderDeviceDialog, showTool, saveSoon: scheduleSave,
+    actionText: ACTION_TEXT, targets: serviceTargets, isReadOnly: () => Boolean(watchOnly || (room && room.watch)),
+  });
 
   function openLinkDialog(id) {
     openLink = id;
@@ -1722,7 +1671,8 @@
 
   function tabsFor(dev) {
     const tabs = [['config', dev.area ? 'กรอบ' : dev.type === 'note' ? 'ข้อความ' : dev.type === 'switch' ? 'พอร์ต' : 'ตั้งค่า']];
-    if (dev.type === 'server') tabs.push(['dhcp', 'DHCP'], ['dns', 'DNS'], ['web', 'เว็บ'], ['aaa', 'AAA'], ['inbox', 'บันทึกและเวลา'], ['files', 'ไฟล์']);
+    if (dev.type === 'server') tabs.push(['dhcp', 'DHCP'], ['dns', 'DNS'], ['web', 'เว็บ'], ['mail', 'อีเมล'], ['aaa', 'AAA'], ['inbox', 'บันทึกและเวลา'], ['files', 'ไฟล์']);
+    if (NL.Apps.hasEmail(dev)) tabs.push(['email', 'อีเมล']);
     if (NL.isHost(dev)) tabs.push(['ipv6', 'IPv6'], ['terminal', 'Command Prompt'], ['arp', 'ตาราง ARP']);
     if (dev.type === 'switch') tabs.push(['vlan', 'VLAN'], ['link', 'สายและความเร็ว'], ['power', 'PoE และเสียง'], ['stp', 'STP'], ['security', 'Port Security'], ['guard', 'กัน DHCP/ARP ปลอม'], ['storm', 'กันข้อมูลท่วม/RA'], ['near', 'เพื่อนบ้าน'], ['channel', 'EtherChannel'], ['layer3', 'Layer 3']);
     if (dev.type === 'switch' || dev.type === 'ap') tabs.push(['mac', 'ตาราง MAC']);
@@ -1762,7 +1712,7 @@
     if (dev.type === 'server') {
       const care = tabs.filter(([key]) => SERVER_MANAGE.includes(key));
       const list = tabs.filter((tab) => !care.includes(tab)).map((tab) => [tab[1], [tab]]);
-      list.splice(4, 0, ['ดูแลเครือข่าย', care]); // ต่อจากแท็บเว็บ
+      list.splice(5, 0, ['ดูแลเครือข่าย', care]); // ต่อจากแท็บอีเมล
       return list;
     }
     if (dev.type !== 'switch') return tabs.map((tab) => [tab[1], [tab]]);
@@ -1847,6 +1797,8 @@
       aaa: manageView.renderAaa,
       inbox: manageView.renderInbox,
       files: manageView.renderFiles,
+      mail: appsView.renderMailServer,
+      email: appsView.renderEmail,
       terminal: renderTerminal,
       text: renderConfigText,
     };
@@ -2986,12 +2938,14 @@
       }
       if (NL.parseIp(v.ip) === null && !NL.V6.normal(v.ip)) return 'IP Address ไม่ถูกต้อง';
       const six = Boolean(NL.V6.normal(v.ip));
+      if (service.extra.some((x) => x.type === 'CNAME' && x.name === name)) return `${name} เป็น CNAME อยู่แล้ว ลบ CNAME ก่อน`;
       if (service.records.some((x) => x.name === name && x.ip.includes(':') === six)) return `มีชื่อ ${name} ของ ${six ? 'IPv6' : 'IPv4'} อยู่แล้ว ลบของเดิมก่อน`;
       service.records.push({ name, ip: NL.V6.normal(v.ip) || cleanIp(v.ip) });
       change();
       return '';
     });
     body.append(form, error);
+    appsView.renderRecords(dev, body);
   }
 
   /* ---------- Server: เว็บ ---------- */
@@ -4296,7 +4250,10 @@
       print('ipconfig /renew6     ขอ IPv6 ใหม่จาก DHCPv6 (คืนด้วย /release6)');
       print('ping <ip หรือชื่อ> [-n จำนวน]  ทดสอบการเชื่อมต่อ');
       print('curl [http:// หรือ https://]<ip หรือชื่อ>[:พอร์ต]  เปิดหน้าเว็บ (IPv6 ใส่ใน [ ])');
-      print('nslookup <ชื่อ>      ถาม IP จาก DNS Server');
+      print('nslookup <ชื่อ หรือ IP>  ถาม IP จากชื่อ หรือถามชื่อจาก IP');
+      print('nslookup -type=<cname|mx|ns|ptr> <ชื่อ>  ถามระเบียนชนิดอื่น');
+      print('sendmail <ผู้รับ> <เรื่อง> [| ข้อความ]  ส่งอีเมลด้วยบัญชีของเครื่องนี้');
+      print('mail                 รับและอ่านอีเมล');
       print('tracert <ip หรือชื่อ>  แสดง Router ทุกตัวที่ผ่านระหว่างทาง');
       print('ssh <ผู้ใช้>@<ip>     เข้าไปตั้งค่า Router หรือ Switch แบบเข้ารหัส');
       print('telnet <ip>          เข้าไปตั้งค่าแบบไม่เข้ารหัส');
@@ -4304,6 +4261,7 @@
       print('snmpset <ip> <community> <ชื่อค่า> <ค่าใหม่>');
       print('tftp <ip> get|put <ไฟล์> [ข้อความ]  รับหรือส่งไฟล์');
       print('sftp <ผู้ใช้>@<ip> get|put <ไฟล์> [ข้อความ]  รับหรือส่งไฟล์แบบเข้ารหัส');
+      print('ftp <ผู้ใช้>@<ip> ls | get <ไฟล์> | put <ไฟล์> <ข้อความ>  ใช้ไฟล์บน FTP Server');
       print('arp -a               แสดงตาราง ARP');
       print('arp -d               ล้างตาราง ARP');
       print('arpspoof <เครื่องที่จะหลอก> <IP ที่แอบอ้าง>  ส่ง ARP ปลอมในแล็บ เพื่อทดสอบ ARP Inspection');
@@ -4410,13 +4368,57 @@
       }
       print('');
     } else if (command === 'nslookup') {
-      if (!args[0]) print('วิธีใช้: nslookup <ชื่อ>');
+      const flag = args.findIndex((x) => /^-(type|q|querytype)=/i.test(x));
+      const type = flag < 0 ? '' : args.splice(flag, 1)[0].split('=')[1].toUpperCase();
+      const name = args[0];
+      if (!name || (type && !['A', 'AAAA', ...NL.Apps.TYPES].includes(type))) print('วิธีใช้: nslookup [-type=cname|mx|ns|ptr] <ชื่อ หรือ IP> เช่น nslookup -type=mx a.lab');
       else {
         await whileBusy(dev, async () => {
-          const found = await sim.resolveName(dev, args[0]);
+          const wanted = NL.Apps.TYPES.includes(type) ? type : NL.Apps.isIp(name) ? 'PTR' : '';
+          const found = wanted ? await sim.dnsQuery(dev, name, wanted) : await sim.resolveName(dev, name);
           print('Server:  ' + ((dev.dns && dev.ip ? dev.dns : (dev.v6now && dev.v6now.dns) || dev.dns) || '(ยังไม่ได้ตั้งค่า)'));
-          print(found.ip ? `Name:    ${args[0]}` : `*** ${found.error}`);
-          if (found.ip) print(`Address: ${found.ip}`);
+          if (found.error) print(`*** ${found.error}`);
+          else if (wanted) {
+            const word = { CNAME: 'canonical name', MX: 'mail exchanger', NS: 'nameserver', PTR: 'name' }[wanted];
+            for (const x of found.answers) print(`${name}  ${word} = ${NL.Apps.answerText(wanted, x)}`);
+          } else {
+            print(`Name:    ${found.chain && found.chain.length ? found.chain[found.chain.length - 1] : name}`);
+            print(`Address: ${found.ip}`);
+            if (found.chain && found.chain.length) print(`Aliases: ${[name, ...found.chain.slice(0, -1)].join(', ')}`);
+          }
+        });
+      }
+      print('');
+    } else if (command === 'sendmail') {
+      const [subject, ...text] = raw.trim().split(/\s+/).slice(2).join(' ').split('|');
+      if (!args[0] || !subject.trim()) print('วิธีใช้: sendmail <ผู้รับ> <เรื่อง> [| ข้อความ] เช่น sendmail somchai@b.lab สวัสดี | พบกันบ่ายสอง');
+      else {
+        await whileBusy(dev, async () => {
+          const done = await sim.sendMail(dev, args[0], subject, text.join('|'));
+          print(done.error ? `sendmail: ${done.error}` : done.relay ? 'Server รับแล้ว กำลังส่งต่อไปอีกโดเมน ถ้าไม่สำเร็จจะมีจดหมายแจ้งกลับ (พิมพ์ mail)' : 'ส่งแล้ว');
+        });
+      }
+      print('');
+    } else if (command === 'mail') {
+      await whileBusy(dev, async () => {
+        const box = await sim.fetchMail(dev);
+        if (box.error) print(`mail: ${box.error}`);
+        else if (!box.letters.length) print('ไม่มีจดหมาย');
+        else for (const [i, x] of box.letters.entries()) print(`${i + 1}. ${x.at}  จาก ${x.from}  เรื่อง ${x.subject || '(ไม่มีเรื่อง)'}${x.text ? `\n   ${x.text}` : ''}`);
+      });
+      print('');
+    } else if (command === 'ftp') {
+      const [user, host] = (args[0] || '').includes('@') ? args[0].split('@') : ['', ''];
+      const verb = { ls: 'list', dir: 'list', get: 'get', put: 'put' }[(args[1] || '').toLowerCase()];
+      const text = raw.trim().split(/\s+/).slice(4).join(' ');
+      if (!user || !host || !verb || (verb !== 'list' && !NL.Mgmt.isFileName(args[2])) || (verb === 'put' && !text)) print('วิธีใช้: ftp <ผู้ใช้>@<ip> ls | get <ไฟล์> | put <ไฟล์> <ข้อความ> เช่น ftp web@192.168.1.10 ls');
+      else {
+        await whileBusy(dev, async () => {
+          const pass = await askLine(dev, 'Password: ', true);
+          const done = await sim.ftp(dev, { host, user, pass }, verb, verb === 'list' ? '' : args[2], text);
+          if (done.error) print(`ftp: ${done.error}`);
+          else if (verb === 'put') print(`ส่ง ${args[2]} แล้ว`);
+          else for (const line of verb === 'list' ? (done.names.length ? done.names : ['(ยังไม่มีไฟล์)']) : done.text.split('\n')) print(line);
         });
       }
       print('');
@@ -4652,7 +4654,7 @@
   /** ชื่อและ IP ของ Server ที่น่าจะทดสอบได้ เรียงชื่อก่อน */
   function serviceTargets(kind) {
     const servers = [...net.devices.values()].filter((d) => d.services);
-    const names = servers.filter((d) => d.services.dns.on).flatMap((d) => d.services.dns.records.map((x) => x.name));
+    const names = servers.filter((d) => d.services.dns.on).flatMap((d) => [...d.services.dns.records, ...d.services.dns.extra.filter((x) => x.type === 'CNAME')].map((x) => x.name));
     const ips = servers.filter((d) => d.services.web.on && d.ip).map((d) => d.ip);
     return [...new Set(kind === 'dns' ? names : [...names, ...ips])].filter(Boolean);
   }
@@ -5037,6 +5039,7 @@
         if (scene) {
           setLesson(scene.lesson);
           state.labName = scene.labName;
+          net.tests = scene.tests || [];
           shareLesson(scene.lesson ? scene.lesson.id : '');
           fitView();
         }
@@ -5088,7 +5091,7 @@
     switchEdits.clear();
     state.selected = null;
     state.picked.clear();
-    history.before = { lesson: lessonState.current, labName: state.labName };
+    history.before = { lesson: lessonState.current, labName: state.labName, tests: net.tests };
     setLesson(lesson || null);
     net.load(probe.toJSON());
     shareLesson(lesson ? lesson.id : '');
@@ -5377,6 +5380,18 @@
     };
   }
 
+  function demoMail() {
+    const lab = NL.FAULT_SCENES.find((x) => x.key === 'mail').lab();
+    lab.tests = [{
+      name: 'บริการของสองบริษัท',
+      items: [
+        { kind: 'ping', from: 'pc0', to: 'sv1' }, { kind: 'dns', from: 'pc0', to: 'www.b.lab' }, { kind: 'web', from: 'pc0', to: 'www.b.lab', port: 80 }, { kind: 'https', from: 'pc0', to: 'www.b.lab', expect: 'fail' },
+        { kind: 'mail', from: 'pc0', to: 'pc1' }, { kind: 'mail', from: 'pc1', to: 'pc0' }, { kind: 'ftp', from: 'pc0', to: 'sv1' },
+      ],
+    }];
+    return lab;
+  }
+
   function demoV6() {
     const auto = { v6: { mode: 'auto' } };
     return {
@@ -5595,6 +5610,7 @@
     { title: 'OSPF หาทางสำรองเอง', about: 'Router 3 ตัวแลกเส้นทางกัน เมื่อสายขาดจะเปลี่ยนไปอีกทาง', make: demoOspf, tip: 'พิมพ์ tracert 192.168.3.1 ที่ PC0 แล้วลบสายระหว่าง Router0 กับ Router1 และลองอีกครั้ง' },
     { title: 'HTTPS และใบรับรอง', about: 'เทียบ HTTP ที่ใครก็อ่านได้ กับ HTTPS ที่เข้ารหัส', make: demoHttps, tip: 'ลองพิมพ์ curl http://web.lab แล้วเทียบกับ curl https://web.lab ที่ PC0' },
     { title: 'ดูแลอุปกรณ์: SSH กับ Telnet', about: 'เข้า Router และ Switch จากเครื่องอื่น ส่งบันทึก เทียบเวลา และเก็บ Config', make: demoManage, tip: 'ที่ AdminPC ลองพิมพ์ telnet 192.168.1.2 แล้วกดดูแพ็กเก็ต Telnet จะเห็นรหัส จากนั้นลอง ssh admin@192.168.1.254 (รหัส lab123)' },
+    { title: 'อีเมล, MX และ FTP', about: 'สองบริษัทส่งอีเมลหากันผ่าน DNS ของแต่ละฝั่ง มีชุดทดสอบเตรียมไว้ให้', make: demoMail, tip: 'กด “ชุดทดสอบ” แล้วทดสอบทั้งชุด หรือที่ PC0 พิมพ์ sendmail somchai@b.lab สวัสดี' },
     { title: 'IPv6 ข้าม Router', about: 'PC ได้ที่อยู่เองจาก Router และคุยข้ามวงโดยไม่ต้องทำ NAT', make: demoV6, tip: 'ลองพิมพ์ ipconfig แล้ว ping 2001:db8:3::10 ที่ PC0' },
     { title: 'TCP ส่งซ้ำเมื่อข้อมูลหาย', about: 'สายฝั่ง Server ทิ้งข้อมูล 25% เทียบ TCP ที่ส่งซ้ำเอง กับ Ping ที่ไม่ส่งซ้ำ', make: demoResend, tip: 'พิมพ์ curl http://192.168.1.10 ที่ PC0 หลายครั้ง แล้วเทียบกับ ping 192.168.1.10 -n 10' },
     { title: 'เว็บและ ACL ผ่าน IPv6', about: 'Router1 ห้าม Ping ไปหา Server แต่ยังเปิดเว็บได้', make: demoWeb6, tip: 'ลองพิมพ์ curl http://[2001:db8:3::10] แล้วเทียบกับ ping 2001:db8:3::10 ที่ PC0' },

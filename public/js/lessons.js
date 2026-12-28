@@ -142,6 +142,24 @@
       return Boolean(dev && dev.mgmt && (await this.sim.syncClock(dev)));
     }
 
+    /** ส่งอีเมลจริงในสำเนาแล้วดูว่าผู้รับเปิดอ่านได้ */
+    async mails(from, to) {
+      const item = { kind: 'mail', from: (this.find(from) || {}).id, to: (this.find(to) || {}).id };
+      return Boolean(item.from && item.to && item.from !== item.to) && (await NL.Suite.attempt(this.sim, item)).ok;
+    }
+
+    /** ถามระเบียน DNS คืนรายการปลายทาง */
+    async asks(from, name, type) {
+      const a = this.find(from);
+      return a ? ((await this.sim.dnsQuery(a, name, type)).answers || []).map((x) => x.value) : [];
+    }
+
+    /** เข้า FTP ด้วยรหัสนี้แล้วเห็นรายชื่อไฟล์ คืนรายชื่อ หรือ null */
+    async ftpNames(from, host, user, pass) {
+      const a = this.find(from);
+      return (a && (await this.sim.ftp(a, { host, user, pass }, 'list')).names) || null;
+    }
+
     async snmp(from, ip, verb, community, name, value) {
       const a = this.find(from);
       return a ? this.sim.snmp(a, ip, verb, community, name, value) : { error: 'ไม่พบเครื่อง' };
@@ -1270,6 +1288,103 @@
         }],
       ],
     },
+    {
+      id: 'dns-names',
+      title: 'ชื่อเล่นและชื่อย้อนกลับใน DNS',
+      goal: 'เว็บอยู่ที่ web01.shop.lab อยู่แล้ว ให้ลูกค้าเรียก www.shop.lab ได้โดยใช้ CNAME (ไม่ใส่ IP ซ้ำ) และให้ถามจาก 192.168.1.10 แล้วได้ชื่อ web01.shop.lab',
+      hints: ['ดับเบิลคลิก Server0 แท็บ DNS เลื่อนลงไปที่ระเบียนชนิดอื่น', 'CNAME: ชื่อ www.shop.lab ชี้ไปที่ web01.shop.lab ข้อดีคือถ้า IP เปลี่ยน แก้ที่ web01 จุดเดียว', 'PTR: ช่องแรกใส่ 192.168.1.10 ช่องที่สองใส่ web01.shop.lab แล้วลอง nslookup 192.168.1.10'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -220, 80, '192.168.1.1', '', { dns: '192.168.1.10' }), box('switch', 'sw0', 'Switch0', 0, -60),
+          server('sv0', 'Server0', 220, 80, '192.168.1.10', '', { services: { dns: { on: true, records: [{ name: 'web01.shop.lab', ip: '192.168.1.10' }] }, web: { on: true, port: 80, title: 'ร้านค้าของเรา' } } }),
+        ],
+        links: [wire('pc0', 0, 'sw0', 0), wire('sv0', 0, 'sw0', 1)],
+      }),
+      tasks: [
+        ['PC0 เปิดเว็บ www.shop.lab ได้', async (c) => Boolean(c.find('pc0')) && (await c.sim.httpGet(c.find('pc0'), 'www.shop.lab', 80)).ok],
+        ['www.shop.lab เป็น CNAME ของ web01.shop.lab', async (c) => (await c.asks('pc0', 'www.shop.lab', 'CNAME')).includes('web01.shop.lab')],
+        ['ถาม 192.168.1.10 แล้วได้ web01.shop.lab', async (c) => (await c.asks('pc0', '192.168.1.10', 'PTR')).includes('web01.shop.lab')],
+      ],
+    },
+    {
+      id: 'dns-zone',
+      title: 'ยกโซนให้ DNS อีกตัวดูแล',
+      goal: 'PC0 ถาม DNS ของสำนักงานใหญ่ (192.168.1.10) เพียงตัวเดียว ให้สำนักงานใหญ่ส่งต่อชื่อที่ลงท้ายด้วย branch.lab ไปถาม DNS ของสาขา (192.168.2.10) ห้ามเพิ่มชื่อ www.branch.lab ที่สำนักงานใหญ่',
+      hints: ['ลอง nslookup www.branch.lab ที่ PC0 ก่อน จะไม่พบ แต่ชื่อนี้มีอยู่ใน BranchDNS', 'ที่ HeadDNS เพิ่มระเบียน NS: ชื่อ branch.lab ชี้ไปที่ ns.branch.lab', 'HeadDNS ต้องรู้ด้วยว่า ns.branch.lab คือ IP ไหน ให้เพิ่มชื่อนี้พร้อม IP 192.168.2.10 ในรายการชื่อด้านบน (เรียกว่า Glue Record)'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -340, 90, '192.168.1.1', '192.168.1.254', { dns: '192.168.1.10' }), server('sv0', 'HeadDNS', -180, 90, '192.168.1.10', '192.168.1.254', { services: { dns: { on: true, records: [{ name: 'www.head.lab', ip: '192.168.1.10' }] } } }),
+          box('switch', 'sw0', 'Switch0', -240, -60), box('router', 'r0', 'Router0', 20, -60, { ports: [lan('192.168.1.254'), lan('192.168.2.254')] }),
+          server('sv1', 'BranchDNS', 260, 60, '192.168.2.10', '192.168.2.254', { services: { dns: { on: true, records: [{ name: 'www.branch.lab', ip: '192.168.2.10' }] }, web: { on: true, port: 80, title: 'เว็บของสาขา' } } }),
+        ],
+        links: [wire('pc0', 0, 'sw0', 0), wire('sv0', 0, 'sw0', 1), wire('sw0', 7, 'r0', 0), wire('r0', 1, 'sv1', 0)],
+      }),
+      tasks: [
+        ['HeadDNS บอกได้ว่า branch.lab ดูแลโดย Server ไหน', async (c) => (await c.asks('pc0', 'branch.lab', 'NS')).length > 0],
+        ['PC0 เปิดเว็บ www.branch.lab ได้ โดยถาม HeadDNS', async (c) => Boolean(c.find('pc0')) && c.find('pc0').dns === '192.168.1.10' && (await c.sim.httpGet(c.find('pc0'), 'www.branch.lab', 80)).ok],
+        ['HeadDNS ไม่ได้จดชื่อ www.branch.lab ไว้เอง', (c) => Boolean(c.find('sv0')) && ![...c.find('sv0').services.dns.records, ...c.find('sv0').services.dns.extra].some((x) => x.name === 'www.branch.lab')],
+      ],
+    },
+    {
+      id: 'mail-office',
+      title: 'อีเมลภายในองค์กร',
+      goal: 'เปิด Mail Server ของโดเมน a.lab ที่ Server0 มีผู้ใช้ somsri และ somchai แล้วตั้งบัญชีที่ PC0 (somsri) และ PC1 (somchai) ให้ส่งหากันได้ โดยใช้ชื่อ mail.a.lab',
+      hints: ['ดับเบิลคลิก Server0 แท็บอีเมล เปิดบริการ ใส่โดเมน a.lab แล้วเพิ่มผู้ใช้ทั้งสองคน', 'แท็บ DNS ของ Server0 ต้องมีชื่อ mail.a.lab ชี้ไปที่ 192.168.1.10', 'ที่ PC แต่ละเครื่อง แท็บอีเมล ใส่ที่อยู่เต็ม เช่น somsri@a.lab รหัสที่ตั้งไว้ และ Mail Server เป็น mail.a.lab'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -260, 90, '192.168.1.1', '', { dns: '192.168.1.10' }), pc('pc1', 'PC1', 0, 120, '192.168.1.2', '', { dns: '192.168.1.10' }), box('switch', 'sw0', 'Switch0', 0, -60),
+          server('sv0', 'Server0', 260, 90, '192.168.1.10', '', { dns: '192.168.1.10', services: { dns: { on: true, records: [{ name: 'intra.a.lab', ip: '192.168.1.10' }] } } }),
+        ],
+        links: [wire('pc0', 0, 'sw0', 0), wire('pc1', 0, 'sw0', 1), wire('sv0', 0, 'sw0', 2)],
+      }),
+      tasks: [
+        ['PC0 และ PC1 ใช้บัญชี somsri@a.lab และ somchai@a.lab ผ่าน mail.a.lab', (c) => [['pc0', 'somsri@a.lab'], ['pc1', 'somchai@a.lab']].every(([id, address]) => Boolean(c.find(id)) && c.find(id).email && c.find(id).email.address === address && c.find(id).email.server === 'mail.a.lab')],
+        ['somsri ส่งถึง somchai แล้วเปิดอ่านได้', (c) => c.mails('pc0', 'pc1')],
+        ['somchai ส่งถึง somsri แล้วเปิดอ่านได้', (c) => c.mails('pc1', 'pc0')],
+      ],
+    },
+    {
+      id: 'mail-domains',
+      title: 'อีเมลข้ามองค์กรด้วย MX',
+      goal: 'สองบริษัทใช้ DNS กลางตัวเดียวกัน อีเมลภายในใช้ได้แล้วแต่ส่งข้ามบริษัทไม่ได้ เพิ่มระเบียน MX ให้ Mail Server ทั้งสองหากันเจอ',
+      hints: ['ลองส่งจาก PC0 ไปหา somchai@b.lab แล้วกดรับจดหมาย จะมีจดหมายแจ้งกลับบอกเหตุผล', 'MX บอกว่าโดเมนหลัง @ ให้ส่งไปที่เครื่องไหน ถามได้ด้วย nslookup -type=mx b.lab', 'ที่ PublicDNS แท็บ DNS เพิ่ม MX สองรายการ: a.lab ไปที่ mail.a.lab และ b.lab ไปที่ mail.b.lab'],
+      lab: () => {
+        const mail = (domain, user) => ({ services: { mail: { on: true, domain, users: [{ name: user, secret: 'lab123' }] } }, dns: '192.168.9.10' });
+        const account = (address, serverName) => ({ dns: '192.168.9.10', email: { address, secret: 'lab123', server: serverName } });
+        return {
+          devices: [
+            pc('pc0', 'PC0', -400, 100, '192.168.1.1', '192.168.1.254', account('somsri@a.lab', 'mail.a.lab')), server('sv0', 'MailA', -230, 100, '192.168.1.10', '192.168.1.254', mail('a.lab', 'somsri')), box('switch', 'sw0', 'Switch0', -310, -50),
+            box('router', 'r0', 'Router0', 0, -50, { ports: [lan('192.168.1.254'), lan('192.168.2.254'), lan('192.168.9.254')] }),
+            server('sv2', 'PublicDNS', 0, 110, '192.168.9.10', '192.168.9.254', { dns: '192.168.9.10', services: { dns: { on: true, records: [{ name: 'mail.a.lab', ip: '192.168.1.10' }, { name: 'mail.b.lab', ip: '192.168.2.10' }] } } }),
+            box('switch', 'sw1', 'Switch1', 310, -50), server('sv1', 'MailB', 230, 100, '192.168.2.10', '192.168.2.254', mail('b.lab', 'somchai')), pc('pc1', 'PC1', 400, 100, '192.168.2.1', '192.168.2.254', account('somchai@b.lab', 'mail.b.lab')),
+          ],
+          links: [wire('pc0', 0, 'sw0', 0), wire('sv0', 0, 'sw0', 1), wire('sw0', 7, 'r0', 0), wire('r0', 1, 'sw1', 7), wire('r0', 2, 'sv2', 0), wire('sv1', 0, 'sw1', 0), wire('pc1', 0, 'sw1', 1)],
+        };
+      },
+      tasks: [
+        ['โดเมน a.lab และ b.lab มีระเบียน MX', async (c) => (await c.asks('pc0', 'a.lab', 'MX')).length > 0 && (await c.asks('pc0', 'b.lab', 'MX')).length > 0],
+        ['PC0 ส่งอีเมลถึง PC1 ได้', (c) => c.mails('pc0', 'pc1')],
+        ['PC1 ส่งอีเมลถึง PC0 ได้', (c) => c.mails('pc1', 'pc0')],
+      ],
+    },
+    {
+      id: 'ftp-files',
+      title: 'FTP และสายข้อมูล',
+      goal: 'เปิด FTP ที่ FileServer ให้ผู้ใช้ team รหัส lab123 โดย Router0 ยอมให้ PC0 ใช้ได้เฉพาะ FTP เท่านั้น เว็บของ FileServer ต้องยังเข้าไม่ได้',
+      hints: ['ดับเบิลคลิก FileServer แท็บดูแลเครือข่าย หน้าไฟล์ เปิด FTP แล้วใส่ผู้ใช้และรหัส', 'FTP ใช้สองสาย: สายคำสั่งที่พอร์ต 21 และสายข้อมูลอีกพอร์ตที่ Server เลือกให้ ลอง ftp team@192.168.2.10 ls แล้วเปิดดูแพ็กเก็ต', 'Router0 ห้ามทุกอย่างไว้ ให้เพิ่มกฎ ACL ที่ยอมให้ FTP ผ่าน ชนิด ftp ครอบคลุมทั้งสองสาย'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -240, 80, '192.168.1.1', '192.168.1.254'), box('router', 'r0', 'Router0', 0, -60, { ports: [lan('192.168.1.254'), lan('192.168.2.254')], aclDefault: 'deny', aclStateful: true }),
+          server('sv0', 'FileServer', 240, 80, '192.168.2.10', '192.168.2.254', { services: { web: { on: true, port: 80 }, files: { files: [{ name: 'report.txt', text: 'รายงานประจำเดือน' }] } } }),
+        ],
+        links: [wire('pc0', 0, 'r0', 0), wire('r0', 1, 'sv0', 0)],
+      }),
+      tasks: [
+        ['PC0 เข้า FTP ด้วยผู้ใช้ team แล้วเห็น report.txt', async (c) => ((await c.ftpNames('pc0', '192.168.2.10', 'team', 'lab123')) || []).includes('report.txt')],
+        ['รหัสผิดเข้าไม่ได้', async (c) => (await c.ftpNames('pc0', '192.168.2.10', 'team', 'lab123')) !== null && (await c.ftpNames('pc0', '192.168.2.10', 'team', 'wrong')) === null],
+        ['PC0 เปิดเว็บของ FileServer ไม่ได้ แต่บริการเว็บยังเปิดอยู่', async (c) => Boolean(c.find('pc0') && c.find('sv0') && c.find('sv0').ip && c.find('sv0').services.web.on) && !(await c.opens('pc0', 'sv0', c.find('sv0').services.web.port))],
+      ],
+    },
   ];
 
   /** ตรวจทุกข้อของบทเรียน คืน [{text, ok}] */
@@ -1302,6 +1417,7 @@
       text: (x, name) => `${name(x.a)} เปิดเว็บของ ${name(x.b)} ที่พอร์ต ${x.port} ไม่ได้`,
       test: (x) => async (c) => Boolean(c.find(x.a) && c.find(x.a).ip && c.find(x.b) && c.find(x.b).ip) && !(await c.opens(x.a, x.b, x.port)),
     },
+    mail: { label: 'อีเมลต้องถึง', fields: ['a', 'b'], text: (x, name) => `${name(x.a)} ส่งอีเมลถึง ${name(x.b)} ได้`, test: (x) => (c) => c.mails(x.a, x.b) },
     keepip: { label: 'ห้ามเปลี่ยน IP', fields: ['a'], text: (x, name) => `ไม่ได้เปลี่ยน IP ของ ${name(x.a)}`, test: (x, start) => (c) => c.keepsIp({ [x.a]: (start(x.a) || {}).ip || '' }) },
     dhcp: { label: 'ต้องได้ IP จาก DHCP', fields: ['a'], text: (x, name) => `${name(x.a)} ได้ IP จาก DHCP`, test: (x) => (c) => c.leased(x.a) },
     nostatic: { label: 'ห้ามใช้ Static Route', fields: [], text: () => 'ไม่มี Static Route ใน Router', test: () => (c) => [...c.net.devices.values()].every((d) => !NL.isRouter(d) || d.routes.length === 0) },

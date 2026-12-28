@@ -82,6 +82,7 @@
       ntp: { on: Boolean(ntp && ntp.on) },
       files: {
         tftp: Boolean(files && files.tftp),
+        ftp: Boolean(files && files.ftp),
         sftp: Boolean(files && files.sftp),
         user: token(files && files.user),
         secret: token(files && files.secret),
@@ -630,6 +631,10 @@
         const { error, reply } = await this.askUdp(dev, found.ip, 'TFTP', { port: PORT.tftp, verb, name, ...(verb === 'put' ? { text } : {}) });
         return error ? { error } : reply.error ? { error: reply.error } : { text: reply.text };
       }
+      if (way.proto === 'ftp') {
+        const done = await this.ftp(dev, way, verb, name, text);
+        return done.error ? { error: done.error } : { text: done.text };
+      }
       const link = await this.openManage(dev, way.host, PORT.ssh);
       if (link.error) return link;
       if (link.hello.service !== 'sftp') {
@@ -723,7 +728,7 @@
 
   /** อ่าน tftp://<ip>/<ไฟล์> หรือ sftp://[ผู้ใช้@]<ip>/<ไฟล์> คืน null ถ้ารูปแบบผิด */
   function parseUrl(value) {
-    const hit = /^(tftp|sftp):\/\/(?:([^@/\s]+)@)?([^/@\s]+)\/([^/\s]+)$/i.exec(value || '');
+    const hit = /^(tftp|sftp|ftp):\/\/(?:([^@/\s]+)@)?([^/@\s]+)\/([^/\s]+)$/i.exec(value || '');
     if (!hit || !isFileName(hit[4]) || (hit[1].toLowerCase() === 'tftp' && hit[2])) return null;
     return { proto: hit[1].toLowerCase(), user: hit[2] || '', host: hit[3], name: hit[4] };
   }
@@ -732,6 +737,6 @@
     PORT, SEVERITY, TRANSPORTS, LOGINS, USER_MAX, HOST_MAX, FILE_MAX, FILE_SIZE,
     KINDS: { SSH: 1, TELNET: 1, SYSLOG: 1, NTP: 1, SNMP: 1, RADIUS: 1, TACACS: 1, TFTP: 1 },
     isManaged, isToken, isFileName, isDomain, mgmtSettings, serviceSettings, applySettings, exportSettings, sshProblem, takesTelnet,
-    EDIT, SHOW, edit, setLines, cliParts, clockText, log, snmpValues, describe, details, connect, remoteLine, parseUrl,
+    timeText, EDIT, SHOW, edit, setLines, cliParts, clockText, log, snmpValues, describe, details, connect, remoteLine, parseUrl,
   };
 })();

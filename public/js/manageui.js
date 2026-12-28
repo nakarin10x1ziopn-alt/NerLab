@@ -200,11 +200,11 @@
         return [key, label, '', pick];
       };
       const [form, error] = gridForm([
-        toggle('tftp', 'TFTP (ไม่มีรหัส)'), toggle('sftp', 'SFTP (เข้ารหัส)'), ['user', 'ผู้ใช้ SFTP', 'backup'], ['pass', 'รหัส SFTP', 'lab123'],
+        toggle('tftp', 'TFTP (ไม่มีรหัส)'), toggle('sftp', 'SFTP (เข้ารหัส)'), toggle('ftp', 'FTP (ไม่เข้ารหัส)'), ['user', 'ผู้ใช้ SFTP/FTP', 'backup'], ['pass', 'รหัส SFTP/FTP', 'lab123'],
       ], 'บันทึก', (v) => {
         if ([v.user, v.pass].some((x) => x && !Mgmt.isToken(x))) return 'ชื่อและรหัสต้องเป็นตัวอักษรอังกฤษหรือตัวเลข ไม่มีช่องว่าง';
-        if (v.sftp === 'on' && (!v.user || !v.pass)) return 'SFTP ต้องมีชื่อผู้ใช้และรหัส';
-        Object.assign(store, { tftp: v.tftp === 'on', sftp: v.sftp === 'on', user: v.user, secret: v.pass });
+        if ((v.sftp === 'on' || v.ftp === 'on') && (!v.user || !v.pass)) return 'SFTP และ FTP ต้องมีชื่อผู้ใช้และรหัส';
+        Object.assign(store, { tftp: v.tftp === 'on', sftp: v.sftp === 'on', ftp: v.ftp === 'on', user: v.user, secret: v.pass });
         save(dev);
         toast('บันทึกแล้ว', 'ok');
         return '';

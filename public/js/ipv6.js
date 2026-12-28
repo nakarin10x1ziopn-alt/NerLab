@@ -13,7 +13,7 @@
   const NL = window.NL;
   const HOP_LIMIT = 128;
   const PING_TICKS = 400;
-  const ACL6_KINDS = ['icmp', 'dns', 'dhcp', 'http', 'https'];
+  const ACL6_KINDS = ['icmp', 'dns', 'dhcp', 'http', 'https', 'smtp', 'pop3', 'ftp'];
   const ALL_NODES = '33:33:00:00:00:01';
   const ALL_ROUTERS = '33:33:00:00:00:02';
   const DHCP_GROUP = 'ff02::1:2';
