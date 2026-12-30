@@ -535,6 +535,7 @@
         }));
     }
     NL.Routing.applySettings(dev, src);
+    NL.Site.applySettings(dev, src);
   }
 
   /** ค่าตั้งเฉพาะชนิดที่ต้องบันทึกลงไฟล์ */
@@ -543,7 +544,7 @@
     const out = { ...NL.V6.exportSettings(dev), ...NL.L2.exportSettings(dev), ...NL.Mgmt.exportSettings(dev), ...NL.Apps.exportSettings(dev) };
     if (isHost(dev)) Object.assign(out, { dns: dev.dns, dhcp: dev.dhcp, dhcpServer: dev.dhcpServer });
     if (dev.type === 'note') Object.assign(out, { text: dev.text, color: dev.color, look: dev.look ? { ...dev.look } : null, ...(dev.area ? { area: { ...dev.area } } : {}) });
-    Object.assign(out, NL.Wifi.exportSettings(dev), NL.Routing.exportSettings(dev));
+    Object.assign(out, NL.Wifi.exportSettings(dev), NL.Routing.exportSettings(dev), NL.Site.exportSettings(dev));
     if (dev.type === 'server') out.services = copy(dev.services);
     if (dev.type === 'switch') Object.assign(out, { stp: dev.stp, priority: dev.priority, vlans: copy(dev.vlans), layer3: dev.layer3, svis: copy(dev.svis), routes: copy(dev.routes), routing: dev.routing, snooping: copy(dev.snooping), inspection: copy(dev.inspection), bindings: copy(dev.bindings), arpAllow: copy(dev.arpAllow) });
     if (dev.type === 'switch' || dev.type === 'router') out.startup = dev.startup;
@@ -781,10 +782,11 @@
       const map = new Map();
       let changed = 0;
       for (const source of list(clip.devices)) {
-        if (!DEVICE_TYPES[source.type]) continue;
+        if (!DEVICE_TYPES[source.type] || source.site) continue;
         const d = JSON.parse(JSON.stringify(source));
         const isRouter = d.type === 'router';
         d.id = undefined;
+        delete d.place; // สำเนาเป็นของชิ้นใหม่ ยังไม่ได้วางในอาคาร
         d.name = freeName(text(d.name, (NL.modelOf(d) || DEVICE_TYPES[d.type]).prefix), names);
         names.add(d.name);
         d.ports = list(d.ports);
@@ -1529,7 +1531,8 @@
           continue;
         }
         const now = exportDevice(dev);
-        if (same(now, d)) continue;
+        const wanted = Object.fromEntries(Object.entries(d).filter(([key, value]) => value !== null || key in now)); // null = ค่าที่ถูกเอาออก (collab.js)
+        if (same(now, wanted)) continue;
         if (!same([now.ip, now.mask, now.ports], [d.ip, d.mask, d.ports])) readdress = true;
         this.patchDevice(dev, d);
       }

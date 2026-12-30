@@ -295,6 +295,8 @@
         const odd = ends.find((x) => net.portIssue(x.dev, x.index));
         if (odd) add('bad', odd.dev, `พอร์ต ${odd.dev.ports[odd.index].name} (ไป ${other(odd)}): ${net.portIssue(odd.dev, odd.index)}`, net.layer2Issue(odd.dev, odd.index) ? 'ดูชนิดและความยาวของสาย (ดับเบิลคลิกที่สาย) ความเร็ว ไฟเลี้ยง และ Guard ของพอร์ตนี้' : 'ตั้งค่าพอร์ตสองฝั่งของสายให้ตรงกัน');
       }
+      const need = NL.Site.measure(net, link);
+      if (need && need.length !== (link.length || NL.L2.LENGTH)) add('warn', ends[0].dev, `สายไป ${ends[1].dev.name} ตั้งไว้ ${link.length || NL.L2.LENGTH} เมตร แต่ตามแปลนต้องใช้ ${need.length} เมตร`, 'เปิด “อาคารและตู้” แท็บความยาวสาย แล้วกดใช้ความยาวจากแปลน');
       if (link.loss) add(link.loss === 100 ? 'bad' : 'warn', ends[0].dev, `สายไป ${ends[1].dev.name} ${link.loss === 100 ? 'เสีย' : `ทิ้งข้อมูล ${link.loss}%`}`, 'ดับเบิลคลิกที่สาย แล้วเปลี่ยนสายใหม่', link.id);
     }
   }

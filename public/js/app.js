@@ -32,6 +32,8 @@
 
   const net = new NL.Network();
   const sim = new NL.Simulator(net);
+  /** สิ่งที่แสดงบนผัง ห้องและตู้ของแปลนอาคาร (dev.site) ไม่อยู่บนผัง */
+  const onMap = () => [...net.devices.values()].filter((d) => !d.site);
 
   const HINTS = {
     select: 'ลากเพื่อย้าย ดับเบิลคลิกเพื่อตั้งค่า ลากพื้นที่ว่างเพื่อเลื่อนจอ',
@@ -134,7 +136,7 @@
     const top = Math.max(menuPhone.matches ? 58 : 62, $('edit-strip').getBoundingClientRect().bottom - rect.top + 6); // จอแคบมากเครื่องมือขึ้นสองแถว
     const bottom = zoom.top - rect.top > top ? zoom.top : rect.bottom; // จอเตี้ยปุ่มซูมย้ายไปอยู่แถวบน
     rect.height = Math.max(100, bottom - rect.top - top);
-    const devices = [...net.devices.values()];
+    const devices = onMap();
     if (!devices.length) {
       state.view = { x: rect.width / 2, y: top + rect.height / 2, scale: 1 };
       lastFit = { ...state.view };
@@ -163,7 +165,7 @@
     const inView = () => {
       const { width, height } = canvas.getBoundingClientRect();
       const { x, y, scale } = state.view;
-      return [...net.devices.values()].every((d) => {
+      return onMap().every((d) => {
         const [sx, sy] = [d.x * scale + x, d.y * scale + y];
         return sx >= 20 && sy >= 20 && sx <= width - 20 && sy <= height - 20;
       });
@@ -352,7 +354,7 @@
     const areas = [...net.devices.values()].filter((d) => d.area).sort((a, b) => b.area.w * b.area.h - a.area.w * a.area.h);
     for (const dev of areas) renderArea(dev);
     for (const dev of net.devices.values()) {
-      if (dev.type !== 'note' || dev.area) continue;
+      if (dev.type !== 'note' || dev.area || dev.site) continue;
       const look = lookOf(dev);
       const fill = paperOf(dev.color);
       const g = svg('g', { class: `note ${NOTE_PAPERS[dev.color] ? dev.color : 'own'}${isSelected('device', dev.id) ? ' selected' : ''}`, 'data-device': dev.id, transform: `translate(${dev.x} ${dev.y})` }, layerNotes);
@@ -397,7 +399,7 @@
     for (const id of ids) {
       const { area, x, y } = net.devices.get(id);
       if (!area) continue;
-      for (const d of net.devices.values()) {
+      for (const d of onMap()) {
         const [w, h] = d.area ? [d.area.w / 2, d.area.h / 2] : [0, 0];
         if (Math.abs(d.x - x) + w <= area.w / 2 && Math.abs(d.y - y) + h <= area.h / 2) all.add(d.id);
       }
@@ -467,7 +469,7 @@
     renderTrace();
     renderSelection();
     const notes = [...net.devices.values()].filter((d) => d.type === 'note').length;
-    $('empty-hint').hidden = net.devices.size > 0;
+    $('empty-hint').hidden = onMap().length > 0;
     $('status-count').textContent = `อุปกรณ์ ${net.devices.size - notes} สาย ${net.links.size}`;
   }
 
@@ -556,7 +558,7 @@
     const rect = canvas.getBoundingClientRect();
     const center = toWorld(rect.left + rect.width / 2, rect.top + rect.height / 2);
     let { x, y } = center;
-    const taken = () => [...net.devices.values()].some((d) => Math.abs(d.x - x) < 90 && Math.abs(d.y - y) < 90);
+    const taken = () => onMap().some((d) => Math.abs(d.x - x) < 90 && Math.abs(d.y - y) < 90);
     for (let i = 1; taken() && i < 60; i++) {
       const angle = i * 1.1;
       const radius = 60 + i * 16;
@@ -840,7 +842,7 @@
       const box = boxFrom(drag.from, p);
       showSelectBox(box);
       // กรอบพื้นที่ต้องอยู่ในกรอบที่ลากทั้งอัน ไม่งั้นลากคลุมของข้างในแล้วจะติดกรอบมาด้วย
-      const hit = [...net.devices.values()].filter((d) => {
+      const hit = onMap().filter((d) => {
         const [w, h] = d.area ? [d.area.w / 2, d.area.h / 2] : [0, 0];
         return d.x - w >= box.x && d.x + w <= box.x + box.width && d.y - h >= box.y && d.y + h <= box.y + box.height;
       });
@@ -921,7 +923,7 @@
     }
     if (command) {
       const run = {
-        KeyA: () => pick([...net.devices.keys()]),
+        KeyA: () => pick(onMap().map((d) => d.id)),
         KeyC: () => copyPicked(),
         KeyX: () => copyPicked() && deletePicked(),
         KeyV: () => pasteClip(),
@@ -972,7 +974,7 @@
     }
     // ใช้ e.code เพื่อให้ปุ่มลัดทำงานแม้แป้นพิมพ์เป็นภาษาไทย
     const tool = { KeyV: 'select', KeyM: 'multi', KeyC: 'cable', KeyP: 'ping', KeyD: 'delete', KeyT: 'trace', KeyS: 'service', KeyB: 'table' }[e.code];
-    const action = { KeyA: startAreaTool, KeyK: openAudit, KeyU: openSubnet, KeyI: openPlan, KeyR: appsView.openSuite }[e.code];
+    const action = { KeyA: startAreaTool, KeyK: openAudit, KeyU: openSubnet, KeyI: openPlan, KeyR: appsView.openSuite, KeyG: () => siteView.open() }[e.code];
     if (tool) setTool(tool);
     else if (action) action();
     else if (e.code === 'KeyN') addDeviceAtCenter('note');
@@ -1003,7 +1005,7 @@
     const rect = canvas.getBoundingClientRect();
     const from = current || toWorld(rect.left + rect.width / 2, rect.top + rect.height / 2);
     let best = null;
-    for (const dev of net.devices.values()) {
+    for (const dev of onMap()) {
       if (dev === current) continue;
       const ahead = (dev.x - from.x) * dx + (dev.y - from.y) * dy;
       const aside = Math.abs((dev.x - from.x) * dy) + Math.abs((dev.y - from.y) * dx);
@@ -1064,7 +1066,7 @@
     return [`${dev.name} ${NL.kindLabel(dev)}`, net.ipsOf(dev).join(' '), peers.length ? `ต่อกับ ${peers.join(', ')}` : 'ยังไม่ได้ต่อสาย'].filter(Boolean).join(' ');
   }
 
-  const plainName = (dev) => (dev.area ? 'กรอบพื้นที่' : dev.type === 'note' ? 'โน้ต' : dev.name);
+  const plainName = (dev) => (dev.site ? dev.name : dev.area ? 'กรอบพื้นที่' : dev.type === 'note' ? 'โน้ต' : dev.name);
 
   function announce(text) {
     $('live').textContent = text;
@@ -1128,7 +1130,7 @@
       return;
     }
     // หาที่ว่างใกล้ต้นฉบับ ไม่ให้ทับของเดิม
-    const others = [...net.devices.values()];
+    const others = onMap();
     const free = (dx, dy) => data.devices.every((d) => others.every((o) => Math.abs(o.x - d.x - dx) >= 70 || Math.abs(o.y - d.y - dy) >= 70));
     let [dx, dy] = [0, 0];
     // หลายชิ้นให้เลื่อนไปทั้งกรอบ สำเนาจะได้ไม่แทรกอยู่กลางของเดิม
@@ -1201,6 +1203,7 @@
   $('btn-suite').addEventListener('click', () => appsView.openSuite());
   $('btn-subnet').addEventListener('click', () => openSubnet());
   $('btn-plan').addEventListener('click', () => openPlan());
+  $('btn-site').addEventListener('click', () => siteView.open());
   /* ---------- รายการอุปกรณ์ในแท็บต่อผัง ---------- */
   const MENU_KEY = 'netlab.device-menu';
 
@@ -1633,6 +1636,12 @@
     actionText: ACTION_TEXT, targets: serviceTargets, isReadOnly: () => Boolean(watchOnly || (room && room.watch)),
   });
 
+  const siteView = NL.siteUi({
+    net, el, svg, toast, dropdown, smallButton, wideTable, gridForm, showTool, saveTextFile, openLink: openLinkDialog, undo: () => stepHistory('undo'),
+    isReadOnly: () => Boolean(watchOnly || (room && room.watch)),
+    openDevice: (id) => openDeviceDialog(id),
+  });
+
   function openLinkDialog(id) {
     openLink = id;
     renderLinkDialog();
@@ -1662,9 +1671,18 @@
     renew.id = 'link-renew';
     renew.disabled = !link.loss;
     const cable = layer2.cableState(link);
+    const need = NL.Site.measure(net, link);
+    const planned = need ? [el('p', { className: 'section-title', id: 'link-plan' }, [
+      el('span', { textContent: `ตามแปลนอาคาร: ${need.length} เมตร (${need.how}) ` }),
+      ...(need.length === (link.length || NL.L2.LENGTH) ? [] : [smallButton('ใช้ค่านี้', () => {
+        NL.Site.applyLengths(net, [link.id]);
+        renderLinkDialog();
+      })]),
+    ])] : [];
     $('ld-body').replaceChildren(
       dataTable(['ปลายสาย', 'พอร์ต'], ends.map((x) => [x.dev.name, x.port.name])),
       ...layer2.cablePart(link, renderLinkDialog),
+      ...planned,
       el('p', { className: 'section-title' }, [el('span', { textContent: 'สถานะ: ' }), el('span', { id: 'cable-state', className: cable.bad ? 'tag warn' : 'tag', textContent: cable.text })]),
       el('p', { className: 'section-title' }, [el('span', { textContent: 'ผลตรวจสาย: ' }), el('span', { id: 'link-state', className: link.loss ? 'tag warn' : 'tag', textContent: LOSS_TEXT[link.loss] })]),
       el('div', { className: 'routing-row' }, [el('label', { htmlFor: 'link-loss', textContent: 'คุณภาพสาย' }), quality, renew]),
@@ -4993,6 +5011,7 @@
     'device-move': (name) => `ย้าย ${name}`,
     'device-remove': (name) => `ลบ ${name}`,
     paste: (name) => `วาง ${name}`,
+    site: (name) => `จัดที่ตั้ง ${name}`,
     'link-add': () => 'เดินสาย',
     'link-remove': () => 'ลบสาย',
     'link-update': () => 'ตั้งค่าสาย',
@@ -5113,6 +5132,7 @@
     if (openLink) renderLinkDialog();
     wifiView.tick();
     if (openTool && ['tables', 'plan'].includes(openTool.kind)) openTool.render();
+    if (openTool && openTool.kind === 'site') siteView.tick();
     scheduleSave();
     if (data && data.what === 'remote') {
       // เครื่องของคนที่แก้เป็นผู้ขอ IP แล้ว ไม่ต้องขอซ้ำจากทุกเครื่องในห้อง
@@ -5714,6 +5734,32 @@
     at('r0').routes[0].track = 1;
   });
 
+  const demoFloors = () => {
+    const lab = solvedLab('floor-move', (at) => {
+      Object.assign(at('sw1'), { place: { rack: 'rack1', u: 12 } });
+      at('pc0').place = { floor: 3, x: 14, y: 5 };
+      at('pc1').place = { floor: 3, x: 20, y: 5 };
+      at('room1').name = 'ห้องประชุม';
+    });
+    lab.devices.push({ id: 'room2', type: 'note', name: 'ฝ่ายขาย', x: 0, y: 0, site: { kind: 'room', floor: 3, x: 8, y: 2, w: 16, h: 8 } }, { id: 'rack1', type: 'note', name: 'ตู้ B', x: 0, y: 0, site: { kind: 'rack', floor: 3, x: 10, y: 5, size: 12 } });
+    return plannedLab(lab);
+  };
+  const demoLong = () => {
+    const lab = solvedLab('cable-plan', (at) => {
+      at('sw1').place = { rack: 'rack1', u: 12 };
+    });
+    lab.links = [lab.links[0], wire('pc0', 0, 'sw1', 0), wire('pc1', 0, 'sw1', 1), wire('sw0', 6, 'sw1', 7)];
+    return plannedLab(lab);
+  };
+
+  /** ใช้ความยาวสายจากแปลนกับทั้งแล็บ */
+  function plannedLab(lab) {
+    const ready = new NL.Network();
+    ready.load(lab);
+    NL.Site.applyLengths(ready, null, true);
+    return ready.toJSON();
+  }
+
   /** โทรศัพท์ IP รับไฟจากสาย และ STP ที่แบ่งงานให้สายสองเส้น */
   function demoVoice() {
     const trunk = { mode: 'trunk' };
@@ -5754,6 +5800,8 @@
     { title: 'TCP ส่งซ้ำเมื่อข้อมูลหาย', about: 'สายฝั่ง Server ทิ้งข้อมูล 25% เทียบ TCP ที่ส่งซ้ำเอง กับ Ping ที่ไม่ส่งซ้ำ', make: demoResend, tip: 'พิมพ์ curl http://192.168.1.10 ที่ PC0 หลายครั้ง แล้วเทียบกับ ping 192.168.1.10 -n 10' },
     { title: 'เว็บและ ACL ผ่าน IPv6', about: 'Router1 ห้าม Ping ไปหา Server แต่ยังเปิดเว็บได้', make: demoWeb6, tip: 'ลองพิมพ์ curl http://[2001:db8:3::10] แล้วเทียบกับ ping 2001:db8:3::10 ที่ PC0' },
     { title: 'โทรศัพท์ IP, PoE และ STP แยก VLAN', about: 'คอมพิวเตอร์ต่อหลังโทรศัพท์ เสียงกับข้อมูลใช้สาย Trunk คนละเส้น', make: demoVoice, tip: 'เปิดแท็บ STP ของ Access0 จะเห็นว่าแต่ละ VLAN ปิดสายคนละเส้น' },
+    { title: 'อาคาร 3 ชั้นและตู้เครือข่าย', about: 'ห้อง Server ชั้น 1 ส่งสายขึ้นตู้ของฝ่ายขายที่ชั้น 3', make: demoFloors, tip: 'กด G เปิดอาคารและตู้ ดูแปลนชั้น 1 กับชั้น 3 แล้วดูความยาวสายที่ข้ามชั้น' },
+    { title: 'ไฟเบอร์ไปห้องที่ไกลเกิน 100 เมตร', about: 'ตั้ง Switch ใกล้ผู้ใช้แล้วเดินไฟเบอร์กลับมา แทนสายทองแดงเส้นยาว', make: demoLong, tip: 'กด G เลือกความยาวสาย ไฟเบอร์ยาวกว่า 100 เมตรแต่ยังใช้ได้ ลองเปลี่ยนเป็นทองแดงแล้ว Ping' },
     { title: 'EtherChannel', about: 'รวม 3 สายระหว่าง Switch เป็นเส้นเดียว ใช้ได้ทุกสายโดย STP ไม่ปิด', make: demoChannel, tip: 'ลบสายระหว่าง Switch ทีละเส้น แล้ว Ping จาก PC0 ไป PC2 จะยังถึงจนเหลือสายสุดท้าย' },
     { title: 'Switch Layer 3', about: 'VLAN คุยข้ามกันผ่าน Switch ตัวเดียวโดยไม่ใช้ Router', make: demoLayer3, tip: 'ลองพิมพ์ tracert 192.168.20.1 ที่ Sales1 แล้วดูแท็บเพิ่มเติม เลือก Layer 3 ของ CoreSwitch' },
     { title: 'running-config และ startup-config', about: 'BranchB ถูกแก้ค่าโดยไม่ได้บันทึก รีบูตแล้วกลับมาใช้ได้', make: demoConfig, tip: 'PC0 Ping ไป PC1 ไม่ได้ เปิดแท็บ Config ของ BranchB เลือก “เทียบสองชุด” แล้วลองรีบูต' },

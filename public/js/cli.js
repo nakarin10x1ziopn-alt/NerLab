@@ -211,7 +211,7 @@
   const exported = (dev) => copyOf(NL.exportDevice(dev));
 
   /** ค่าโรงงาน: เหลือแค่ตัวเครื่อง ชื่อบนผัง และ MAC */
-  const blank = (json) => ({ id: json.id, type: json.type, ...(json.model ? { model: json.model } : {}), name: json.name, x: json.x, y: json.y, ports: json.ports.map(({ name, mac }) => ({ name, mac })), startup: json.startup, ...(json.airLeases ? { airLeases: json.airLeases } : {}), ...(json.bindings ? { bindings: json.bindings } : {}) });
+  const blank = (json) => ({ id: json.id, type: json.type, ...(json.model ? { model: json.model } : {}), name: json.name, x: json.x, y: json.y, ports: json.ports.map(({ name, mac }) => ({ name, mac })), startup: json.startup, ...(json.place ? { place: json.place } : {}), ...(json.airLeases ? { airLeases: json.airLeases } : {}), ...(json.bindings ? { bindings: json.bindings } : {}) });
 
   const LINE_LIMIT = 2000;
 

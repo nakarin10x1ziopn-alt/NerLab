@@ -41,7 +41,9 @@
     for (const [id, dev] of after.devices) {
       const old = gone.has(id) ? null : before.devices.get(id);
       const changed = old ? Object.keys(dev).filter((key) => !same(dev[key], old[key])) : Object.keys(dev);
-      if (changed.length) ops.setD.push([id, Object.fromEntries(changed.map((key) => [key, dev[key]]))]);
+      // ค่าที่เคยมีแล้วหายไป (เช่น เอาออกจากตู้) ส่งเป็น null เพราะ setD รวมเข้ากับของเดิมจึงลบเองไม่ได้
+      const lostKeys = old ? Object.keys(old).filter((key) => old[key] !== null && !(key in dev)) : [];
+      if (changed.length || lostKeys.length) ops.setD.push([id, Object.fromEntries([...changed.map((key) => [key, dev[key]]), ...lostKeys.map((key) => [key, null])])]);
     }
     for (const [id, link] of after.links) {
       const lost = gone.has(link.a.dev) || gone.has(link.b.dev);

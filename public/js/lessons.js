@@ -18,7 +18,23 @@
   const wire = (a, portA, b, portB) => ({ id: `${a}.${portA}-${b}.${portB}`, a: { dev: a, port: portA }, b: { dev: b, port: portB } });
   const lan = (ip, extra) => ({ ip, mask: MASK, ...extra });
 
+  const room = (id, name, floor, x, y, w, h) => ({ id, type: 'note', name, x: 0, y: 0, site: { kind: 'room', floor, x, y, w, h } });
+  const rack = (id, name, floor, x, y, size) => ({ id, type: 'note', name, x: 0, y: 0, site: { kind: 'rack', floor, x, y, size } });
+
   /* ---------- ตัวช่วยตรวจคำตอบ ---------- */
+  /** อุปกรณ์อยู่ในห้องชื่อนี้ */
+  function inRoom(c, id, name) {
+    const at = NL.Site.placeOf(c.net, c.find(id));
+    const found = at && NL.Site.roomAt(c.net, at.floor, at.x, at.y);
+    return Boolean(found) && found.name === name;
+  }
+
+  /** วางครบทั้งสองฝั่งของสายทุกเส้น และความยาวตรงกับแปลน */
+  const plannedCables = (c) => {
+    const list = NL.Site.cables(c.net);
+    return list.length > 0 && list.every((x) => x.need && !x.off);
+  };
+
   /** ไปถึงปลายทางโดยผ่าน through และไม่ผ่าน without */
   async function passes(c, from, to, through, without) {
     const [a, b] = [c.find(from), c.find(to)];
@@ -1685,6 +1701,76 @@
           if (link) c.net.removeLink(link);
           return passes(c, 'pc0', 'sv0', 'back', 'main');
         }],
+      ],
+    },
+    {
+      id: 'rack-mount',
+      title: 'จัดอุปกรณ์เข้าตู้',
+      goal: 'ห้อง Server มีตู้ว่างหนึ่งใบ นำ Router0, Switch0 และ Server0 เข้าตู้ A แล้วใช้ความยาวสายตามแปลนกับสายทุกเส้น โดยทุกเครื่องยังคุยกันได้',
+      hints: ['เปิดแท็บตรวจสอบ เลือก “อาคารและตู้” แล้วไปที่ “หน้าตู้” กดชื่ออุปกรณ์เพื่อใส่ตู้', 'ไปที่ “ความยาวสาย” แล้วกด “ใช้ความยาวจากแปลน” ถ้าย้ายของอีกครั้งต้องกดใหม่'],
+      lab: () => ({
+        devices: [
+          room('room0', 'ห้อง Server', 1, 2, 2, 8, 6), room('room1', 'ห้องทำงาน', 1, 11, 2, 16, 8), rack('rack0', 'ตู้ A', 1, 4, 5, 12),
+          box('router', 'r0', 'Router0', -200, -120, { ports: [lan('192.168.1.254')] }), box('switch', 'sw0', 'Switch0', 0, -120), server('sv0', 'Server0', 200, -120, '192.168.1.10', '192.168.1.254'),
+          pc('pc0', 'PC0', -120, 80, '192.168.1.1', '192.168.1.254', { place: { floor: 1, x: 14, y: 6 } }), pc('pc1', 'PC1', 120, 80, '192.168.1.2', '192.168.1.254', { place: { floor: 1, x: 22, y: 6 } }),
+        ],
+        links: [wire('r0', 0, 'sw0', 7), wire('sv0', 0, 'sw0', 6), wire('pc0', 0, 'sw0', 0), wire('pc1', 0, 'sw0', 1)],
+      }),
+      tasks: [
+        ['Router0, Switch0 และ Server0 อยู่ในตู้ใบเดียวกัน', (c) => {
+          const at = ['r0', 'sw0', 'sv0'].map((id) => NL.Site.placeOf(c.net, c.find(id)));
+          return at.every((x) => x && x.rack && x.rack === at[0].rack);
+        }],
+        ['PC0 และ PC1 ยังอยู่ในห้องทำงาน', (c) => ['pc0', 'pc1'].every((id) => inRoom(c, id, 'ห้องทำงาน'))],
+        ['สายทุกเส้นยาวตามแปลน', plannedCables],
+        ['PC0 และ PC1 Ping ไป Server0 ได้', (c) => c.reachAll([['pc0', 'sv0'], ['pc1', 'sv0']])],
+      ],
+    },
+    {
+      id: 'cable-plan',
+      title: 'สายยาวเกิน 100 เมตรในอาคาร',
+      goal: 'ห้องฝ่ายผลิตอยู่ไกลจากห้อง Server เกิน 100 เมตร สายทองแดงจึงใช้ไม่ได้ นำ Switch1 ที่เตรียมไว้ไปใส่ตู้ B ในห้องฝ่ายผลิต ต่อ PC0 และ PC1 เข้ากับ Switch1 แล้วเดินไฟเบอร์กลับไปที่ Switch0',
+      hints: ['เปิด “อาคารและตู้” แท็บความยาวสาย จะเห็นว่าสายของ PC ยาวเกิน 100 เมตร แล้วไปที่หน้าตู้ เลือกตู้ B เพื่อใส่ Switch1', 'กลับมาที่ผัง ลบสายของ PC0 และ PC1 แล้วเดินสายใหม่เข้า Switch1 และจาก Switch1 ไป Switch0', 'เปิดความยาวสายอีกครั้ง ติ๊กเปลี่ยนเป็นไฟเบอร์ แล้วกดใช้ความยาวจากแปลน'],
+      lab: () => ({
+        devices: [
+          room('room0', 'ห้อง Server', 1, 2, 2, 8, 6), room('room1', 'ฝ่ายผลิต', 1, 104, 2, 14, 10), rack('rack0', 'ตู้ A', 1, 4, 5, 24), rack('rack1', 'ตู้ B', 1, 106, 5, 12),
+          server('sv0', 'Server0', -300, -60, '192.168.1.10', '', { place: { rack: 'rack0', u: 20 } }), box('switch', 'sw0', 'Switch0', -120, -60, { place: { rack: 'rack0', u: 24 } }), box('switch', 'sw1', 'Switch1', 120, -60),
+          pc('pc0', 'PC0', 40, 130, '192.168.1.1', '', { place: { floor: 1, x: 110, y: 5 } }), pc('pc1', 'PC1', 220, 130, '192.168.1.2', '', { place: { floor: 1, x: 114, y: 5 } }),
+        ],
+        links: [{ ...wire('sv0', 0, 'sw0', 7), length: 2 }, { ...wire('pc0', 0, 'sw0', 0), length: 112 }, { ...wire('pc1', 0, 'sw0', 1), length: 116 }],
+      }),
+      tasks: [
+        ['Switch1 อยู่ในห้องฝ่ายผลิต', (c) => inRoom(c, 'sw1', 'ฝ่ายผลิต')],
+        ['PC0, PC1 และ Server0 ยังอยู่ห้องเดิม', (c) => inRoom(c, 'pc0', 'ฝ่ายผลิต') && inRoom(c, 'pc1', 'ฝ่ายผลิต') && inRoom(c, 'sv0', 'ห้อง Server')],
+        ['สายทุกเส้นยาวตามแปลน และไม่มีเส้นที่ทำให้ข้อมูลเสีย', (c) => plannedCables(c) && [...c.net.links.values()].every((l) => l.wireless || (!l.loss && !l.state.fault && !l.state.flaw))],
+        ['PC0 และ PC1 Ping ไป Server0 ได้', (c) => c.reachAll([['pc0', 'sv0'], ['pc1', 'sv0']])],
+      ],
+    },
+    {
+      id: 'floor-move',
+      title: 'ย้ายแผนกขึ้นชั้น 3',
+      goal: 'ฝ่ายขายย้ายจากชั้น 1 ขึ้นชั้น 3 สร้างห้องและตู้ที่ชั้น 3 นำ Switch1 เข้าตู้นั้น วาง Sales1 กับ Sales2 ในชั้นเดียวกัน แล้วปรับความยาวสายให้ตรงของจริง',
+      hints: ['ในแปลนชั้น กด “+ ชั้น” จนมีชั้น 3 แล้วเพิ่มห้องและเพิ่มตู้', 'เลือก Sales1 ที่ชั้น 1 แล้วกดเอาออก จะไปอยู่ในรายการที่ยังไม่ได้วาง จากนั้นเปิดชั้น 3 แล้วกดชื่อเพื่อวาง', 'ปิดท้ายที่ “ความยาวสาย” สายระหว่าง Switch จะบวกความสูงของสองชั้นให้เอง'],
+      lab: () => ({
+        devices: [
+          room('room0', 'ห้อง Server', 1, 2, 2, 8, 6), room('room1', 'ฝ่ายขายเดิม', 1, 11, 2, 16, 8), rack('rack0', 'ตู้ A', 1, 4, 5, 24),
+          server('sv0', 'Server0', -300, -60, '192.168.1.10', '', { place: { rack: 'rack0', u: 20 } }), box('switch', 'sw0', 'Switch0', -120, -60, { place: { rack: 'rack0', u: 24 } }), box('switch', 'sw1', 'Switch1', 120, -60, { place: { rack: 'rack0', u: 23 } }),
+          pc('pc0', 'Sales1', 40, 130, '192.168.1.1', '', { place: { floor: 1, x: 15, y: 6 } }), pc('pc1', 'Sales2', 220, 130, '192.168.1.2', '', { place: { floor: 1, x: 22, y: 6 } }),
+        ],
+        links: [{ ...wire('sv0', 0, 'sw0', 7), length: 2 }, { ...wire('sw0', 0, 'sw1', 7), length: 2 }, { ...wire('pc0', 0, 'sw1', 0), length: 18 }, { ...wire('pc1', 0, 'sw1', 1), length: 25 }],
+      }),
+      tasks: [
+        ['Switch1 อยู่ในตู้ที่ชั้น 3', (c) => {
+          const at = NL.Site.placeOf(c.net, c.find('sw1'));
+          return Boolean(at && at.rack && at.floor === 3);
+        }],
+        ['Sales1 และ Sales2 อยู่ชั้น 3', (c) => ['pc0', 'pc1'].every((id) => (NL.Site.placeOf(c.net, c.find(id)) || {}).floor === 3)],
+        ['Server0 ยังอยู่ในตู้ที่ชั้น 1', (c) => {
+          const at = NL.Site.placeOf(c.net, c.find('sv0'));
+          return Boolean(at && at.rack && at.floor === 1);
+        }],
+        ['สายทุกเส้นยาวตามแปลน', plannedCables],
+        ['Sales1 และ Sales2 Ping ไป Server0 ได้', (c) => c.reachAll([['pc0', 'sv0'], ['pc1', 'sv0']])],
       ],
     },
   ];
