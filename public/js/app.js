@@ -185,7 +185,7 @@
   function renderRange() {
     layerRange.replaceChildren();
     for (const dev of net.devices.values()) {
-      if (dev.type === 'ap' && isSelected('device', dev.id)) {
+      if (NL.Wifi.hasRadio(dev) && isSelected('device', dev.id)) {
         svg('circle', { cx: dev.x, cy: dev.y, r: NL.wifiRange(dev), class: 'wifi-range' }, layerRange);
       }
     }
@@ -216,7 +216,7 @@
       const b = net.devices.get(link.b.dev);
       if (!a || !b) continue;
       if (link.wireless) {
-        const wifi = svg('g', { class: 'link wifi' }, layerLinks);
+        const wifi = svg('g', { class: `link wifi${link.hold ? ' hold' : ''}` }, layerLinks);
         svg('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: 'wire' }, wifi);
         continue;
       }
@@ -441,9 +441,11 @@
       svg('use', { href: '#ico-' + (dev.model || dev.type) }, g);
       const name = svg('text', { y: 48, class: 'd-name' }, g);
       name.textContent = dev.name;
-      if (NL.isHost(dev) || dev.type === 'ap') {
+      if (NL.isHost(dev) || NL.Wifi.hasRadio(dev)) {
         const ip = svg('text', { y: 65, class: 'd-ip' }, g);
-        ip.textContent = dev.type === 'ap' ? dev.ssid : dev.ip || (dev.v6now && shortV6(dev.v6now.addr)) || (dev.dhcp ? 'รอ DHCP' : 'ยังไม่มี IP');
+        const link = dev.type === 'laptop' && net.links.get(dev.ports[0].link);
+        if (link && link.hold) ip.textContent = link.auth.state === 'fail' ? 'เข้า Wi-Fi ไม่ได้' : 'รอยืนยันตัวตน';
+        else ip.textContent = NL.Wifi.hasRadio(dev) ? dev.ssid : dev.ip || (dev.v6now && shortV6(dev.v6now.addr)) || (dev.dhcp ? 'รอ DHCP' : 'ยังไม่มี IP');
       } else if (dev.layer3 || (dev.type === 'switch' && dev.svis.length)) {
         const label = svg('text', { y: 65, class: 'd-ip' }, g);
         label.textContent = dev.layer3 ? 'Layer 3' : dev.svis[0].ip;
@@ -1058,8 +1060,7 @@
 
   function describeDevice(dev) {
     if (dev.type === 'note') return `${dev.area ? 'กรอบพื้นที่' : 'โน้ต'}: ${dev.text || 'ยังไม่มีข้อความ'}`;
-    const peers = dev.ports.map((port) => net.links.get(port.link)).filter(Boolean)
-      .map((link) => net.devices.get(link.a.dev === dev.id ? link.b.dev : link.a.dev)).filter(Boolean).map((x) => x.name);
+    const peers = dev.ports.flatMap((port, index) => net.peersAt(dev.id, index)).map((x) => x.dev.name);
     return [`${dev.name} ${NL.kindLabel(dev)}`, net.ipsOf(dev).join(' '), peers.length ? `ต่อกับ ${peers.join(', ')}` : 'ยังไม่ได้ต่อสาย'].filter(Boolean).join(' ');
   }
 
@@ -1371,7 +1372,7 @@
   /* แอนิเมชันข้อมูลวิ่งตามสาย                                             */
   /* ------------------------------------------------------------------ */
   function kindVisible(kind) {
-    const name = { RIP: 'routing', OSPF: 'routing', BGP: 'routing', NDP: 'ipv6', ICMPV6: 'ipv6', DHCPV6: 'dhcp', ESP: 'vpn', CDP: 'routing', LLDP: 'routing', SSH: 'manage', TELNET: 'manage', SYSLOG: 'manage', NTP: 'manage', SNMP: 'manage', RADIUS: 'manage', TACACS: 'manage', TFTP: 'manage', SMTP: 'apps', POP3: 'apps', FTP: 'apps' }[kind] || kind.toLowerCase();
+    const name = { RIP: 'routing', OSPF: 'routing', BGP: 'routing', NDP: 'ipv6', ICMPV6: 'ipv6', DHCPV6: 'dhcp', ESP: 'vpn', CDP: 'routing', LLDP: 'routing', SSH: 'manage', TELNET: 'manage', SYSLOG: 'manage', NTP: 'manage', SNMP: 'manage', RADIUS: 'manage', TACACS: 'manage', TFTP: 'manage', CAPWAP: 'manage', EAPOL: 'manage', SMTP: 'apps', POP3: 'apps', FTP: 'apps' }[kind] || kind.toLowerCase();
     return $('filter-' + name).checked;
   }
 
@@ -1624,6 +1625,7 @@
 
   const layer2 = NL.layer2Ui({ net, sim, el, toast, dropdown, checkbox, textInput, smallButton, alertLine, wideTable, portCell, portIssues, savePorts, refresh: renderDeviceDialog, closeDialog: () => deviceDialog.close() });
 
+  const wifiView = NL.wifiUi({ net, sim, el, toast, dropdown, smallButton, wideTable, gridForm, serviceToggle, hostProblem, cleanIp: (...a) => cleanIp(...a), refresh: renderDeviceDialog });
   const manageView = NL.manageUi({ net, sim, el, toast, dropdown, smallButton, wideTable, gridForm, serviceToggle, refresh: renderDeviceDialog });
   const appsView = NL.appsUi({
     net, sim, el, toast, dropdown, smallButton, wideTable, gridForm, serviceToggle, refresh: renderDeviceDialog, showTool, saveSoon: scheduleSave,
@@ -1671,7 +1673,9 @@
 
   function tabsFor(dev) {
     const tabs = [['config', dev.area ? 'กรอบ' : dev.type === 'note' ? 'ข้อความ' : dev.type === 'switch' ? 'พอร์ต' : 'ตั้งค่า']];
-    if (dev.type === 'server') tabs.push(['dhcp', 'DHCP'], ['dns', 'DNS'], ['web', 'เว็บ'], ['mail', 'อีเมล'], ['aaa', 'AAA'], ['inbox', 'บันทึกและเวลา'], ['files', 'ไฟล์']);
+    if (dev.type === 'server') tabs.push(['dhcp', 'DHCP'], ['dns', 'DNS'], ['web', 'เว็บ'], ['mail', 'อีเมล'], ['aaa', 'AAA'], ['inbox', 'บันทึกและเวลา'], ['files', 'ไฟล์'], ['wlc', 'ควบคุม AP']);
+    if (dev.type === 'ap') tabs.push(['air', 'คลื่นและความปลอดภัย'], ['aplan', 'IP และตัวควบคุม']);
+    if (NL.Wifi.isAirRouter(dev)) tabs.push(['air', 'Wi-Fi']);
     if (NL.Apps.hasEmail(dev)) tabs.push(['email', 'อีเมล']);
     if (NL.isHost(dev)) tabs.push(['ipv6', 'IPv6'], ['terminal', 'Command Prompt'], ['arp', 'ตาราง ARP']);
     if (dev.type === 'switch') tabs.push(['vlan', 'VLAN'], ['link', 'สายและความเร็ว'], ['power', 'PoE และเสียง'], ['stp', 'STP'], ['security', 'Port Security'], ['guard', 'กัน DHCP/ARP ปลอม'], ['storm', 'กันข้อมูลท่วม/RA'], ['near', 'เพื่อนบ้าน'], ['channel', 'EtherChannel'], ['layer3', 'Layer 3']);
@@ -1684,7 +1688,7 @@
   }
 
   const MANAGE_TABS = ['users', 'remote', 'monitor', 'logs'];
-  const SERVER_MANAGE = ['aaa', 'inbox', 'files'];
+  const SERVER_MANAGE = ['aaa', 'inbox', 'files', 'wlc'];
 
   // แท็บของ Switch ที่ใช้คู่กันรวมไว้ในแท็บเดียว แล้วเลือกต่อด้วยแท็บย่อย (แท็บที่ไม่อยู่ในนี้แสดงเดี่ยว)
   const SWITCH_TABS = [
@@ -1710,9 +1714,11 @@
       return [[setup[0][1], setup], ...tabs.filter((tab) => !setup.includes(tab) && !care.includes(tab)).map((tab) => [tab[1], [tab]]), ['ดูแลเครื่อง', care]];
     }
     if (dev.type === 'server') {
-      const care = tabs.filter(([key]) => SERVER_MANAGE.includes(key));
+      const own = dev.model === 'wlc'; // เครื่องที่เป็นตัวควบคุมโดยเฉพาะ มีแท็บของตัวเอง
+      const care = tabs.filter(([key]) => SERVER_MANAGE.includes(key) && !(own && key === 'wlc'));
       const list = tabs.filter((tab) => !care.includes(tab)).map((tab) => [tab[1], [tab]]);
       list.splice(5, 0, ['ดูแลเครือข่าย', care]); // ต่อจากแท็บอีเมล
+      if (own) list.splice(1, 0, ...list.splice(list.findIndex(([, inside]) => inside[0][0] === 'wlc'), 1));
       return list;
     }
     if (dev.type !== 'switch') return tabs.map((tab) => [tab[1], [tab]]);
@@ -1764,7 +1770,7 @@
       sub.append(...inside.map(([key, text]) => tabButton(text, key === openDevice.tab, key)));
     }
     body.replaceChildren();
-    deviceDialog.classList.toggle('wide', dev.type === 'server' || (dev.type === 'note' && !dev.area));
+    deviceDialog.classList.toggle('wide', dev.type === 'server' || dev.type === 'ap' || (dev.type === 'note' && !dev.area));
     deviceDialog.classList.toggle('widest', dev.type === 'switch' || dev.type === 'router');
     const views = {
       config: dev.type === 'note' ? renderNoteConfig : dev.type === 'router' ? renderRouterConfig : dev.type === 'switch' ? renderSwitchConfig : renderConfig,
@@ -1799,6 +1805,9 @@
       files: manageView.renderFiles,
       mail: appsView.renderMailServer,
       email: appsView.renderEmail,
+      air: wifiView.renderAir,
+      aplan: wifiView.renderApManage,
+      wlc: wifiView.renderController,
       terminal: renderTerminal,
       text: renderConfigText,
     };
@@ -2030,6 +2039,7 @@
     const name = field(form, 'ชื่ออุปกรณ์', 'name', dev.name);
     name.maxLength = 24;
     const inputs = {};
+    let more = null; // ช่องเพิ่มของเครื่องที่ใช้ Wi-Fi
 
     if (dev.type === 'ap' || dev.type === 'laptop') {
       const wifi = dev.type === 'ap' ? dev : dev.wifi;
@@ -2037,14 +2047,18 @@
       inputs.ssid.maxLength = 32;
       inputs.password = field(form, 'รหัสผ่าน Wi-Fi', 'password', wifi.password);
       inputs.password.maxLength = 63;
-      if (dev.type === 'ap') inputs.password.placeholder = 'เว้นว่างไว้ถ้าไม่ใช้รหัสผ่าน';
-      else {
+      if (dev.type === 'ap') {
+        inputs.password.placeholder = 'เว้นว่างไว้ถ้าไม่ใช้รหัสผ่าน';
+        const { login } = NL.Wifi.SECURITY[NL.Wifi.securityOf(dev)];
+        inputs.ssid.disabled = Boolean(dev.wlc);
+        inputs.password.disabled = Boolean(dev.wlc || login);
+        if (login) inputs.password.placeholder = 'ใช้ชื่อผู้ใช้รายคนด้วย 802.1X';
+        if (dev.wlc) form.append(el('p', { className: 'muted span-all', textContent: `ชื่อและรหัสมาจากตัวควบคุม ${dev.wlc}` }));
+      } else {
         const names = [...new Set(net.apsInRange(dev).map((x) => x.ap.ssid).filter(Boolean))];
         inputs.ssid.setAttribute('list', 'ssid-list');
         form.append(el('datalist', { id: 'ssid-list' }, names.map((value) => el('option', { value }))));
-        const status = net.wifiStatus(dev);
-        form.append(el('span', { textContent: 'สถานะ Wi-Fi' }), el('div', {}, [el('span', { className: status.ok ? 'tag' : 'tag warn', textContent: status.text })]));
-        form.append(el('span', { textContent: 'สัญญาณในระยะ' }), el('div', { textContent: names.length ? names.join(', ') : 'ไม่มี ลองลากเครื่องนี้เข้าใกล้ Access Point' }));
+        more = wifiView.clientFields(dev, form, field, inputs.ssid);
       }
     }
 
@@ -2089,16 +2103,16 @@
       if (inputs.ssid) {
         const wifi = { ssid: inputs.ssid.value.trim(), password: inputs.password.value };
         if (dev.type === 'ap') {
-          if (!wifi.ssid) {
-            error.textContent = 'กรุณาใส่ชื่อ Wi-Fi (SSID)';
+          // รหัสกับแบบความปลอดภัยต้องไปด้วยกัน: ใส่รหัส = อย่างน้อย WPA2 ลบรหัส = เปิด
+          const { secret } = NL.Wifi.SECURITY[dev.security];
+          const security = secret && !wifi.password ? 'open' : dev.security === 'open' && wifi.password ? 'wpa2' : dev.security;
+          const problem = NL.Wifi.problem({ ...wifi, security, radio: dev.radio });
+          if (problem) {
+            error.textContent = problem;
             return;
           }
-          if (wifi.password && wifi.password.length < 8) {
-            error.textContent = 'รหัสผ่าน Wi-Fi ต้องยาวอย่างน้อย 8 ตัว';
-            return;
-          }
-          Object.assign(patch, wifi);
-        } else patch.wifi = wifi;
+          if (!dev.wlc) Object.assign(patch, wifi, { security });
+        } else patch.wifi = { ...wifi, ...more.read() };
       }
       let renew = false;
       if (isHost) {
@@ -2131,7 +2145,7 @@
       net.updateDevice(dev.id, patch);
       deviceDialog.close();
       const status = dev.type === 'laptop' ? net.wifiStatus(dev) : null;
-      if (status && !status.ok) toast(`${dev.name}: ${status.text}`, 'error');
+      if (status && !status.ok) toast(`${dev.name}: ${status.text}`, status.wait ? undefined : 'error');
       else toast(`บันทึกค่า ${patch.name} แล้ว`, 'ok');
     });
     body.append(form);
@@ -2143,7 +2157,14 @@
     setTimeout(() => (inputs.ip && !inputs.ip.disabled ? inputs.ip : inputs.ssid || name).focus(), 0);
   }
 
+  /** จำนวนเครื่องที่เกาะพอร์ต Wi-Fi ของ Router */
+  function airCount(dev) {
+    const count = net.airLinks(dev).length;
+    return count ? `${count} เครื่อง` : 'ว่าง';
+  }
+
   function peerName(dev, index) {
+    if (dev.ports[index].radio) return airCount(dev);
     const peer = net.peer(dev.id, index);
     return peer ? `${peer.dev.name} (${peer.dev.ports[peer.port].name})` : 'ว่าง';
   }
@@ -2179,7 +2200,7 @@
     const peer = net.peer(dev.id, index);
     return el('span', { className: 'port-cell', title: 'MAC ' + dev.ports[index].mac }, [
       el('strong', { textContent: dev.ports[index].name }),
-      el('small', { textContent: peer ? `${peer.dev.name}` : 'ว่าง', title: peer ? `${peer.dev.name} (${peer.dev.ports[peer.port].name})` : '' }),
+      el('small', { textContent: dev.ports[index].radio ? airCount(dev) : peer ? `${peer.dev.name}` : 'ว่าง', title: peer ? `${peer.dev.name} (${peer.dev.ports[peer.port].name})` : '' }),
     ]);
   }
 
@@ -2996,8 +3017,9 @@
 
     body.append(el('h4', { className: 'section-title', textContent: 'เพิ่ม Sub-interface' }));
     const linked = Math.max(0, dev.ports.findIndex((p) => p.link));
+    const wired = dev.ports.map((p, i) => [String(i), p.name]).filter(([i]) => !dev.ports[i].radio);
     const [form, error] = gridForm([
-      ['port', 'พอร์ต', '', dropdown(dev.ports.map((p, i) => [String(i), p.name]), linked, 'พอร์ต')],
+      ['port', 'พอร์ต', '', dropdown(wired, linked, 'พอร์ต')],
       ['vlan', 'VLAN', '10'], ['ip', 'IP Address', '192.168.10.254'], ['mask', 'Subnet Mask', '255.255.255.0'],
       ['nat', 'NAT', '', dropdown([['', 'ไม่ใช้'], ['inside', 'Inside'], ['outside', 'Outside']], '', 'NAT')], ['helper', 'DHCP Relay', 'ไม่บังคับ'],
     ], 'เพิ่ม', (v) => {
@@ -5062,13 +5084,17 @@
     recordHistory(data);
     render();
     if (openLink) renderLinkDialog();
+    wifiView.tick();
     if (openTool && ['tables', 'plan'].includes(openTool.kind)) openTool.render();
     scheduleSave();
     if (data && data.what === 'remote') {
       // เครื่องของคนที่แก้เป็นผู้ขอ IP แล้ว ไม่ต้องขอซ้ำจากทุกเครื่องในห้อง
       for (const dev of net.devices.values()) if (NL.isHost(dev)) dev.dhcpTried = dev.ports[0].link;
+      sim.autoWifi(data, 'login');
     } else {
-      if (!room || !room.watch) {
+      if (room && room.watch) sim.autoWifi(data, 'login'); // ผู้ชมต้องเห็นเครื่องที่ใช้ 802.1X ต่อได้เหมือนกัน
+      else {
+        sim.autoWifi(data);
         sim.autoDhcp();
         sim.autoNtp();
         sim.flushLogs();
@@ -5578,6 +5604,55 @@
     };
   }
 
+  /** AP สามตัวในตึกเดียวกันที่กำหนดช่องเองจนชนกัน */
+  function demoAir() {
+    const ap = (id, name, x, y, channel) => ({ id, type: 'ap', name, x, y, ssid: 'Office', password: 'netlab1234', radio: { band: '2.4', channel, power: 'high' } });
+    const wifi = { ssid: 'Office', password: 'netlab1234' };
+    return {
+      devices: [
+        { id: 'sw0', type: 'switch', name: 'Switch0', x: 0, y: -200 },
+        demoHost('server', 'sv0', 'FileServer', 220, -200, { ip: '192.168.1.10' }),
+        ap('ap0', 'AP0', -230, -40, 1), ap('ap1', 'AP1', 0, -40, 3), ap('ap2', 'AP2', 230, -40, 6),
+        demoHost('laptop', 'lt0', 'Laptop0', -110, 130, { ip: '192.168.1.1', dhcp: false, wifi }),
+        demoHost('laptop', 'lt1', 'Laptop1', 110, 130, { ip: '192.168.1.2', dhcp: false, wifi }),
+      ],
+      links: [wire('sv0', 0, 'sw0', 7), wire('ap0', 0, 'sw0', 0), wire('ap1', 0, 'sw0', 1), wire('ap2', 0, 'sw0', 2)],
+    };
+  }
+
+  /** ตัวควบคุมส่งค่า Wi-Fi ให้ AP ทุกตัว และผู้ใช้เข้าด้วยชื่อของตัวเอง */
+  function demoWlc() {
+    const lab = NL.FAULT_SCENES.find((x) => x.key === 'wireless').lab();
+    lab.tests = [{
+      name: 'Wi-Fi ของบริษัท',
+      items: [{ kind: 'ping', from: 'lt0', to: 'sv0' }, { kind: 'ping', from: 'lt1', to: 'sv0' }, { kind: 'web', from: 'lt0', to: '192.168.1.10', port: 80 }],
+    }];
+    return lab;
+  }
+
+  /** Router ที่มี Wi-Fi ในตัว ต่อออกอินเทอร์เน็ตด้วย NAT */
+  function demoWifiRouter() {
+    const wifi = { ssid: 'MyHome', password: 'netlab1234' };
+    const router = NL.modelData('wifirouter');
+    return {
+      devices: [
+        demoHost('laptop', 'lt0', 'Laptop0', -330, 60, { dhcp: true, wifi }),
+        demoHost('laptop', 'ph0', 'Phone0', -200, 140, { model: 'phone', dhcp: true, wifi }),
+        {
+          ...router, id: 'r0', type: 'router', name: 'WiFiRouter0', x: -150, y: -60, ssid: 'MyHome', password: 'netlab1234', security: 'wpa2-wpa3',
+          airDhcp: { ...router.airDhcp, dns: '198.51.100.10' }, routes: [{ dest: '0.0.0.0', mask: '0.0.0.0', via: '203.0.113.1' }],
+          ports: [{ ip: '203.0.113.2', mask: LAN_MASK, nat: 'outside' }, { ip: '192.168.1.254', mask: LAN_MASK, nat: 'inside' }, {}, {}, { ip: '192.168.50.1', mask: LAN_MASK, nat: 'inside' }],
+        },
+        demoHost('server', 'nas', 'HomeNAS', 20, 130, { ip: '192.168.1.10', gateway: '192.168.1.254', services: { web: { on: true, port: 80, title: 'รูปครอบครัว' } } }),
+        { id: 'r1', type: 'router', name: 'ISP', x: 140, y: -60, ports: [{ ip: '203.0.113.1', mask: LAN_MASK }, { ip: '198.51.100.1', mask: LAN_MASK }] },
+        demoHost('server', 'sv1', 'WebServer', 360, 60, {
+          ip: '198.51.100.10', gateway: '198.51.100.1', services: { dns: { on: true, records: [{ name: 'web.lab', ip: '198.51.100.10' }] }, web: { on: true, port: 80, title: 'ข่าววันนี้' } },
+        }),
+      ],
+      links: [wire('r0', 0, 'r1', 0), wire('nas', 0, 'r0', 1), wire('r1', 1, 'sv1', 0)],
+    };
+  }
+
   /** โทรศัพท์ IP รับไฟจากสาย และ STP ที่แบ่งงานให้สายสองเส้น */
   function demoVoice() {
     const trunk = { mode: 'trunk' };
@@ -5604,6 +5679,9 @@
     { title: 'DHCP Relay ข้ามวง', about: 'Server ตัวเดียวแจก IP ให้เครื่องที่อยู่หลัง Router', make: demoRelay, tip: 'ดูคำขอ DHCP วิ่งผ่าน Router0 ไปหา Server0' },
     { title: 'VLAN และ STP', about: 'แยกแผนกข้าม Switch ด้วย Trunk และมีสายสำรองที่ STP ปิดไว้', make: demoVlan, tip: 'Sales1 Ping ไป Sales2 ได้ แต่ไป HR ไม่ได้ ไฟสีส้มคือพอร์ตที่ STP ปิดไว้' },
     { title: 'เน็ตบ้าน: Wi-Fi และ NAT', about: 'Laptop ต่อ Wi-Fi แล้วออกอินเทอร์เน็ตด้วย IP เดียวของ Router', make: demoHome, tip: 'รอ Laptop0 ได้ IP แล้วลองพิมพ์ tracert web.lab' },
+    { title: 'Wi-Fi: ช่องสัญญาณชนกัน', about: 'AP สามตัวใช้ช่อง 1, 3 และ 6 ซึ่งทับกัน ข้อมูลจึงหาย', make: demoAir, tip: 'Ping จาก Laptop0 ไป 192.168.1.10 สัก 10 ครั้ง แล้วเปลี่ยนช่องของ AP1 เป็น 11 และลองใหม่' },
+    { title: 'Wi-Fi: ตัวควบคุมและ 802.1X', about: 'ตั้งค่าที่เดียวแล้ว AP ทุกตัวได้เหมือนกัน แต่ละคนเข้าด้วยชื่อของตัวเอง', make: demoWlc, tip: 'เปิด WLC0 แล้วเปลี่ยนชื่อ Wi-Fi ดูว่า AP ทั้งสองตัวเปลี่ยนตาม' },
+    { title: 'Router ที่มี Wi-Fi ในตัว', about: 'เครื่องเดียวทำทั้ง Wi-Fi แจก IP และ NAT เหมือนเราเตอร์ที่บ้าน', make: demoWifiRouter, tip: 'รอ Laptop0 ได้ IP แล้วลองพิมพ์ curl http://web.lab' },
     { title: 'Router-on-a-stick', about: 'Router เชื่อม 2 VLAN ด้วยสายเส้นเดียว', make: demoStick, tip: 'ลอง Ping จาก Sales1 ไป HR1 แล้วดู VLAN Tag ที่เปลี่ยนเมื่อผ่าน Router' },
     { title: 'Port Forwarding', about: 'คนนอกเปิดเว็บที่อยู่หลัง NAT ในบ้าน', make: demoForward, tip: 'ลองพิมพ์ curl http://203.0.113.2:8080 ที่ Visitor' },
     { title: 'TCP Handshake', about: 'ดู SYN, SYN-ACK, ACK ก่อนหน้าเว็บจะมาถึง และเทียบกับพอร์ตที่ปิด', make: demoTcp, tip: 'ลองพิมพ์ curl http://192.168.1.10 ที่ PC0 แล้วเทียบกับ curl http://192.168.1.10:81' },

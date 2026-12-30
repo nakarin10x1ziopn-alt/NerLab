@@ -1385,6 +1385,118 @@
         ['PC0 เปิดเว็บของ FileServer ไม่ได้ แต่บริการเว็บยังเปิดอยู่', async (c) => Boolean(c.find('pc0') && c.find('sv0') && c.find('sv0').ip && c.find('sv0').services.web.on) && !(await c.opens('pc0', 'sv0', c.find('sv0').services.web.port))],
       ],
     },
+    {
+      id: 'wifi-channel',
+      title: 'Wi-Fi: ช่องสัญญาณชนกัน',
+      goal: 'AP สามตัวใช้คลื่น 2.4 GHz และช่องทับกัน ข้อมูลจึงหาย จัดช่องใหม่ให้ไม่มีใครกวนกัน โดยยังใช้ 2.4 GHz ครบทั้งสามตัว',
+      hints: ['ดับเบิลคลิก AP1 แท็บคลื่นและความปลอดภัย ดูตาราง “Wi-Fi อื่นที่คลื่นทับกัน”', 'คลื่น 2.4 GHz ช่องที่อยู่ใกล้กันจะทับกัน ช่องที่ไม่ทับกันเลยมีแค่ 1, 6 และ 11', 'ให้ AP ทั้งสามตัวใช้ช่อง 1, 6 และ 11 ตัวละช่อง แล้วลอง Ping หลายครั้งเทียบกับตอนแรก'],
+      lab: () => {
+        const ap = (id, name, x, channel) => box('ap', id, name, x, -40, { ssid: 'Office', password: 'netlab1234', radio: { band: '2.4', channel, power: 'high' } });
+        const wifi = { ssid: 'Office', password: 'netlab1234' };
+        return {
+          devices: [
+            box('switch', 'sw0', 'Switch0', 0, -200), server('sv0', 'Server0', 220, -200, '192.168.1.10'),
+            ap('ap0', 'AP0', -230, 1), ap('ap1', 'AP1', 0, 3), ap('ap2', 'AP2', 230, 6),
+            laptop('lt0', 'Laptop0', -110, 130, '192.168.1.1', '', { wifi }), laptop('lt1', 'Laptop1', 110, 130, '192.168.1.2', '', { wifi }),
+          ],
+          links: [wire('sv0', 0, 'sw0', 7), wire('ap0', 0, 'sw0', 0), wire('ap1', 0, 'sw0', 1), wire('ap2', 0, 'sw0', 2)],
+        };
+      },
+      tasks: [
+        ['AP ทั้งสามตัวยังปล่อย Wi-Fi ที่คลื่น 2.4 GHz', (c) => ['ap0', 'ap1', 'ap2'].every((id) => c.find(id) && c.find(id).ssid && c.find(id).radio.band === '2.4')],
+        ['ช่องของ AP ทั้งสามตัวไม่ทับกัน', (c) => {
+          const list = ['ap0', 'ap1', 'ap2'].map((id) => c.find(id));
+          return list.every(Boolean) && list.every((a, i) => list.slice(i + 1).every((b) => Math.abs(a.air.channel - b.air.channel) >= 5));
+        }],
+        ['Laptop ทั้งสองเครื่องต่อ Wi-Fi โดยไม่มีข้อมูลหาย', (c) => ['lt0', 'lt1'].every((id) => {
+          const link = c.find(id) && c.net.links.get(c.find(id).ports[0].link);
+          return Boolean(link) && !link.loss;
+        })],
+        ['Laptop0 และ Laptop1 Ping ไป Server0 ได้', (c) => c.reachAll([['lt0', 'sv0'], ['lt1', 'sv0']])],
+      ],
+    },
+    {
+      id: 'wifi-wpa',
+      title: 'Wi-Fi: WPA2 และ WPA3',
+      goal: 'Wi-Fi ของร้านเปิดให้ใครก็เข้าได้ ตั้งรหัสผ่านและใช้ WPA3 กับเครื่องใหม่ โดยเครื่องรุ่นเก่าที่รองรับแค่ WPA2 ต้องยังเข้าได้',
+      hints: ['ดับเบิลคลิก AP0 แท็บคลื่นและความปลอดภัย ลองเลือก WPA3 แล้วดูว่าเครื่องใดหลุด', 'OldLaptop รองรับถึงแค่ WPA2 แบบ WPA2/WPA3 ให้แต่ละเครื่องใช้แบบที่ดีที่สุดที่ตัวเองรองรับ', 'เมื่อตั้งรหัสที่ AP0 แล้ว ต้องใส่รหัสเดียวกันที่ Laptop ทั้งสองเครื่องด้วย'],
+      lab: () => ({
+        devices: [
+          server('sv0', 'Server0', -200, -120, '192.168.1.10'), box('ap', 'ap0', 'AP0', 40, -120, { ssid: 'Shop', password: '' }),
+          laptop('lt0', 'NewLaptop', -60, 90, '192.168.1.1', '', { wifi: { ssid: 'Shop', password: '' } }), laptop('lt1', 'OldLaptop', 140, 90, '192.168.1.2', '', { wifi: { ssid: 'Shop', password: '', wpa: 'wpa2' } }),
+        ],
+        links: [wire('sv0', 0, 'ap0', 0)],
+      }),
+      tasks: [
+        ['Wi-Fi ของ AP0 ใช้ WPA2/WPA3 และมีรหัสผ่าน', (c) => Boolean(c.find('ap0') && NL.Wifi.securityOf(c.find('ap0')) === 'wpa2-wpa3' && c.find('ap0').password)],
+        ['NewLaptop Ping ไป Server0 ได้', (c) => c.reach('lt0', 'sv0')],
+        ['OldLaptop Ping ไป Server0 ได้ โดยยังเป็นรุ่นที่รองรับแค่ WPA2', async (c) => Boolean(c.find('lt1') && c.find('lt1').wifi.wpa === 'wpa2') && c.reach('lt1', 'sv0')],
+      ],
+    },
+    {
+      id: 'wifi-8021x',
+      title: 'Wi-Fi: เข้าด้วยชื่อของแต่ละคน (802.1X)',
+      goal: 'เลิกใช้รหัส Wi-Fi ร่วมกัน ให้ AP0 ถาม RadiusServer ว่าใครเข้าได้ somchai (รหัส lab123) ที่ Laptop0 ต้องเข้าได้ ส่วน Laptop1 ที่ไม่มีชื่อในระบบต้องเข้าไม่ได้',
+      hints: ['RadiusServer เปิดบริการ AAA และมีผู้ใช้ somchai ไว้แล้ว กุญแจร่วมคือ lab-key', 'AP0 ต้องมี IP ของตัวเองจึงจะถาม RadiusServer ได้ ตั้งที่แท็บ IP และตัวควบคุม เช่น 192.168.1.21', 'ที่แท็บคลื่นและความปลอดภัยเลือก WPA2 Enterprise แล้วใส่ IP ของ RadiusServer กับกุญแจร่วม จากนั้นใส่ชื่อผู้ใช้และรหัสที่ Laptop0'],
+      lab: () => ({
+        devices: [
+          server('sv0', 'RadiusServer', -220, -120, '192.168.1.10', '', { services: { aaa: { on: true, key: 'lab-key', users: [{ name: 'somchai', secret: 'lab123', level: 1 }] } } }),
+          box('ap', 'ap0', 'AP0', 40, -120, { ssid: 'Company', password: 'netlab1234' }),
+          laptop('lt0', 'Laptop0', -60, 90, '192.168.1.1', '', { wifi: { ssid: 'Company', password: 'netlab1234' } }), laptop('lt1', 'Laptop1', 140, 90, '192.168.1.2', '', { wifi: { ssid: 'Company', password: 'netlab1234' } }),
+        ],
+        links: [wire('sv0', 0, 'ap0', 0)],
+      }),
+      tasks: [
+        ['Wi-Fi ของ AP0 ใช้ 802.1X', (c) => Boolean(c.find('ap0') && NL.Wifi.SECURITY[NL.Wifi.securityOf(c.find('ap0'))].login)],
+        ['Laptop0 เข้าด้วยชื่อ somchai แล้ว Ping ไป RadiusServer ได้', async (c) => Boolean(c.find('lt0') && c.find('lt0').wifi.user === 'somchai') && c.reach('lt0', 'sv0')],
+        ['Laptop1 ยังเลือก Wi-Fi นี้อยู่ แต่เข้าไม่ได้', async (c) => {
+          const [a, b, ap] = [c.find('lt0'), c.find('lt1'), c.find('ap0')];
+          return Boolean(a && b && ap && b.wifi.ssid === ap.ssid && c.net.wifiStatus(a).ok && !c.net.wifiStatus(b).ok);
+        }],
+      ],
+    },
+    {
+      id: 'wifi-controller',
+      title: 'Wi-Fi: ตั้งค่าที่เดียวด้วยตัวควบคุม AP',
+      goal: 'ให้ AP ทั้งสองตัวรับค่าจาก WLC0 และปล่อย Wi-Fi ชื่อ Campus รหัส netlab1234 เหมือนกัน เพื่อให้ Laptop0 และ Laptop1 ใช้งานได้',
+      hints: ['ดับเบิลคลิก WLC0 แท็บควบคุม AP เปิดบริการ แล้วตั้งชื่อ Wi-Fi ความปลอดภัย WPA2 และรหัสผ่าน', 'AP แต่ละตัวต้องมี IP วงเดียวกับ WLC0 (192.168.1.5) และห้ามซ้ำกัน เช่น 192.168.1.21 และ 192.168.1.22', 'ตั้งที่ AP แท็บ IP และตัวควบคุม โดยใส่ IP ของตัวควบคุมเป็น 192.168.1.5'],
+      lab: () => ({
+        devices: [
+          box('switch', 'sw0', 'Switch0', 0, -180), server('wlc', 'WLC0', -230, -180, '192.168.1.5', '', { model: 'wlc' }), server('sv0', 'Server0', 230, -180, '192.168.1.10'),
+          box('ap', 'ap0', 'AP0', -200, 0), box('ap', 'ap1', 'AP1', 200, 0),
+          laptop('lt0', 'Laptop0', -200, 150, '192.168.1.1', '', { wifi: { ssid: 'Campus', password: 'netlab1234' } }), laptop('lt1', 'Laptop1', 200, 150, '192.168.1.2', '', { wifi: { ssid: 'Campus', password: 'netlab1234' } }),
+        ],
+        links: [wire('wlc', 0, 'sw0', 0), wire('sv0', 0, 'sw0', 1), wire('ap0', 0, 'sw0', 2), wire('ap1', 0, 'sw0', 3)],
+      }),
+      tasks: [
+        ['AP0 และ AP1 รับค่าจาก WLC0 แล้ว', (c) => ['ap0', 'ap1'].every((id) => c.find(id) && (c.net.joinStatus(c.find(id)) || {}).ok)],
+        ['AP ทั้งสองตัวปล่อย Wi-Fi ชื่อ Campus ที่มีรหัสผ่าน', (c) => ['ap0', 'ap1'].every((id) => c.find(id) && c.find(id).ssid === 'Campus' && c.find(id).password)],
+        ['Laptop0 และ Laptop1 Ping ไป Server0 ได้', (c) => c.reachAll([['lt0', 'sv0'], ['lt1', 'sv0']])],
+      ],
+    },
+    {
+      id: 'wifi-home',
+      title: 'Router ที่มี Wi-Fi ในตัว',
+      goal: 'ตั้ง WiFiRouter0 ให้เหมือนเราเตอร์ที่บ้าน: Wi-Fi มีรหัสผ่าน แจก IP ให้ Laptop0 และให้ออกไปถึง WebServer ผ่าน NAT ได้ ส่วน ISP ห้ามเพิ่มเส้นทาง',
+      hints: ['ดับเบิลคลิก WiFiRouter0 แท็บ Wi-Fi เลือกความปลอดภัยและตั้งรหัสผ่าน แล้วใส่ชื่อกับรหัสเดียวกันที่ Laptop0', 'Laptop0 ขอ IP เองเมื่อเข้า Wi-Fi ได้ โดย Router แจกจากวง 192.168.50.0/24', 'ISP ไม่รู้จักวงในบ้าน จึงต้องใช้ NAT: ให้ wlan1 เป็น Inside และ lan1 เป็น Outside'],
+      lab: () => {
+        const router = NL.modelData('wifirouter');
+        return {
+          devices: [
+            laptop('lt0', 'Laptop0', -300, 80, '', '', { dhcp: true }),
+            box('router', 'r0', 'WiFiRouter0', -150, -60, { ...router, routes: [{ dest: '0.0.0.0', mask: '0.0.0.0', via: '203.0.113.1' }], ports: [lan('203.0.113.2'), {}, {}, {}, lan('192.168.50.1')] }),
+            box('router', 'r1', 'ISP', 100, -60, { ports: [lan('203.0.113.1'), lan('198.51.100.1')] }), server('sv0', 'WebServer', 300, 80, '198.51.100.10', '198.51.100.1', { services: { web: { on: true, port: 80 } } }),
+          ],
+          links: [wire('r0', 0, 'r1', 0), wire('r1', 1, 'sv0', 0)],
+        };
+      },
+      tasks: [
+        ['Wi-Fi ของ WiFiRouter0 มีรหัสผ่าน', (c) => Boolean(c.find('r0') && NL.Wifi.hasRadio(c.find('r0')) && NL.Wifi.securityOf(c.find('r0')) !== 'open' && c.find('r0').password)],
+        ['Laptop0 ได้ IP ทาง Wi-Fi จาก WiFiRouter0', (c) => c.leased('lt0') && c.net.wifiStatus(c.find('lt0')).ok],
+        ['Laptop0 เปิดเว็บของ WebServer ได้', (c) => c.opens('lt0', 'sv0', 80)],
+        ['ISP ไม่มีเส้นทางไปวงในบ้าน', (c) => Boolean(c.find('r1')) && c.find('r1').routes.length === 0],
+      ],
+    },
   ];
 
   /** ตรวจทุกข้อของบทเรียน คืน [{text, ok}] */
@@ -1393,7 +1505,9 @@
     for (const [text, test] of lesson.tasks) {
       let ok = false;
       try {
-        ok = Boolean(await test(new Checker(net)));
+        const checker = new Checker(net);
+        await checker.sim.wifiReady();
+        ok = Boolean(await test(checker));
       } catch (err) {
         console.error('ตรวจบทเรียนไม่สำเร็จ', lesson.id, text, err);
       }

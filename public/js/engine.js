@@ -13,7 +13,6 @@
   const WAIT_TICKS = 40;        // เวลารอคำตอบ ARP (หน่วย tick)
   const PING_TICKS = 400;       // เวลารอคำตอบ Ping (ต้องนานกว่า ARP ของ Router ทุกตัวระหว่างทางรวมกัน)
   const DEFAULT_TTL = 128;
-  const WIFI_RANGE = 260;       // ระยะสัญญาณ Wi-Fi (หน่วยบนแคนวาส)
   const CHANNEL_GROUPS = 4;
   const CHANNEL_MODES = ['active', 'passive', 'on'];
   const SECURE_ACTIONS = ['shutdown', 'restrict', 'protect'];
@@ -24,7 +23,7 @@
   const RESEND_TICKS = 100;     // TCP รอคำตอบครั้งแรกเท่านี้ก่อนส่งซ้ำ แล้วรอนานขึ้นเท่าตัวทุกครั้ง (Exponential Backoff)
   const TCP_TRIES = 5;          // จำนวนครั้งที่ส่งทั้งหมด รวมครั้งแรก
   const LOSS_LEVELS = [0, 5, 10, 25, 100]; // สายทิ้งข้อมูลกี่เปอร์เซ็นต์ (100 = สายเสีย ไม่มีอะไรผ่านได้)
-  const LOSS_SAFE = ['ARP', 'NDP', 'DHCP', 'DHCPV6', 'RIP', 'OSPF', 'BGP', 'CDP', 'LLDP']; // สายที่ยังไม่เสียสนิทไม่ทิ้งเฟรมกลุ่มนี้
+  const LOSS_SAFE = ['ARP', 'NDP', 'DHCP', 'DHCPV6', 'RIP', 'OSPF', 'BGP', 'CDP', 'LLDP', 'EAPOL']; // สายที่ยังไม่เสียสนิทไม่ทิ้งเฟรมกลุ่มนี้
   const RIP_MAX_HOPS = 15;
   const ROUTING_GROUP = { rip: '224.0.0.9', ospf: '224.0.0.5' };
   const ROUTING_MAC = { rip: '01:00:5e:00:00:09', ospf: '01:00:5e:00:00:05' };
@@ -85,12 +84,14 @@
   }
 
   /** เครื่องปลายทางที่มี IP เดียวและใช้ Command Prompt ได้ */
+  /** เครื่องที่มี IP เดียวและ Gateway เดียว รวม Access Point ที่ตั้ง IP ไว้ดูแลเครื่อง */
+  const hasOneIp = (dev) => isHost(dev) || dev.type === 'ap';
+
   function isHost(dev) {
     return dev.type === 'pc' || dev.type === 'laptop' || dev.type === 'server';
   }
 
   /** ระยะสัญญาณของ Access Point ตัวนี้ */
-  const wifiRange = (ap) => (NL.modelOf(ap) || {}).range || WIFI_RANGE;
 
   /** อุปกรณ์ที่ส่งต่อแพ็กเก็ตข้ามวงได้: Router และ Switch ที่เปิด Layer 3 */
   function isRouter(dev) {
@@ -421,14 +422,7 @@
       dev.dhcp = dev.type === 'server' ? false : src.dhcp === undefined ? dev.type === 'laptop' : Boolean(src.dhcp);
       dev.dhcpServer = ipOr(src.dhcpServer);
     }
-    if (dev.type === 'laptop') {
-      const w = src.wifi || {};
-      dev.wifi = { ssid: text(w.ssid), password: text(w.password) };
-    }
-    if (dev.type === 'ap') {
-      dev.ssid = text(src.ssid, 'NetLab-WiFi');
-      dev.password = text(src.password);
-    }
+    NL.Wifi.applySettings(dev, src);
     if (dev.type === 'server') {
       const dhcp = (src.services && src.services.dhcp) || {};
       const dns = (src.services && src.services.dns) || {};
@@ -456,6 +450,7 @@
         web: { on: Boolean(web.on), port: validPort(web.port) || 80, title: text(web.title, 'ยินดีต้อนรับ').slice(0, 200), https: Boolean(web.https), cert: normalName(text(web.cert)).slice(0, 100) },
         ...NL.Mgmt.serviceSettings(src.services),
         mail: NL.Apps.mailSettings(src.services && src.services.mail),
+        wlc: NL.Wifi.wlcSettings(src.services && src.services.wlc), // ตัวควบคุม Access Point
       };
       dev.offers6 = new Map();
       dev.offers = new Map(); // IP ที่เสนอไปแล้วแต่ยังไม่ได้ยืนยัน: mac -> ip
@@ -552,8 +547,7 @@
     const out = { ...NL.V6.exportSettings(dev), ...NL.L2.exportSettings(dev), ...NL.Mgmt.exportSettings(dev), ...NL.Apps.exportSettings(dev) };
     if (isHost(dev)) Object.assign(out, { dns: dev.dns, dhcp: dev.dhcp, dhcpServer: dev.dhcpServer });
     if (dev.type === 'note') Object.assign(out, { text: dev.text, color: dev.color, look: dev.look ? { ...dev.look } : null, ...(dev.area ? { area: { ...dev.area } } : {}) });
-    if (dev.type === 'laptop') out.wifi = copy(dev.wifi);
-    if (dev.type === 'ap') Object.assign(out, { ssid: dev.ssid, password: dev.password });
+    Object.assign(out, NL.Wifi.exportSettings(dev));
     if (dev.type === 'server') out.services = copy(dev.services);
     if (dev.type === 'switch') Object.assign(out, { stp: dev.stp, priority: dev.priority, vlans: copy(dev.vlans), layer3: dev.layer3, svis: copy(dev.svis), routes: copy(dev.routes), routing: dev.routing, snooping: copy(dev.snooping), inspection: copy(dev.inspection), bindings: copy(dev.bindings), arpAllow: copy(dev.arpAllow) });
     if (dev.type === 'switch' || dev.type === 'router') out.startup = dev.startup;
@@ -705,11 +699,13 @@
       };
       for (let i = 0; i < ((model && model.ports) || def.ports); i++) {
         const savedPort = src.ports && src.ports[i];
+        const radio = Boolean(model) && model.radio === i; // Router ที่มี Wi-Fi ในตัว: พอร์ตนี้คือคลื่น หลายเครื่องใช้ร่วมกัน
         const port = {
-          name: def.portName(i),
+          name: radio ? 'wlan1' : def.portName(i),
           mac: (savedPort && savedPort.mac) || randomMac(),
           link: null,
-          wireless: Boolean(def.wireless && def.wireless(i)),
+          wireless: radio || Boolean(def.wireless && def.wireless(i)),
+          ...(radio ? { radio: true } : {}),
         };
         if (type === 'router') {
           port.ip = (savedPort && parseIp(savedPort.ip) !== null && savedPort.ip) || '';
@@ -866,6 +862,8 @@
       const pb = portB === undefined ? this.freePort(b) : portB;
       if (pa < 0 || !a.ports[pa]) throw new Error(`${a.name} ไม่มีพอร์ตว่างแล้ว`);
       if (pb < 0 || !b.ports[pb]) throw new Error(`${b.name} ไม่มีพอร์ตว่างแล้ว`);
+      const air = [[a, pa], [b, pb]].find(([dev, index]) => dev.ports[index].wireless);
+      if (air) throw new Error(`${air[0].ports[air[1]].name} ของ ${air[0].name} เป็น Wi-Fi ต่อสายไม่ได้`);
       if (a.ports[pa].link) throw new Error(`พอร์ต ${a.ports[pa].name} ของ ${a.name} ถูกใช้แล้ว`);
       if (b.ports[pb].link) throw new Error(`พอร์ต ${b.ports[pb].name} ของ ${b.name} ถูกใช้แล้ว`);
       const link = { id: linkId || uid('l'), a: { dev: a.id, port: pa }, b: { dev: b.id, port: pb }, loss: LOSS_LEVELS.includes(loss) ? loss : 0, ...NL.L2.cableSettings(cable) };
@@ -897,9 +895,10 @@
 
     /* ---------- สถานะพอร์ต ---------- */
     /** พอร์ตใช้งานได้จริงหรือไม่: ต่อสายที่ใช้ได้แล้ว และไม่มีปลายไหนถูกปิด */
-    isUp(port) {
+    isUp(port, login) { // login = ถามเพื่อยืนยันตัวตน Wi-Fi ซึ่งทำได้ก่อนเปิดให้ข้อมูลผ่าน
+      if (port.radio) return !this.isClosed(port);
       const link = port.link && this.links.get(port.link);
-      return Boolean(link) && !(link.state && link.state.fault) && [link.a, link.b].every((end) => {
+      return Boolean(link) && !(link.hold && !login) && !(link.state && link.state.fault) && [link.a, link.b].every((end) => {
         const dev = this.devices.get(end.dev);
         return dev && !this.isClosed(dev.ports[end.port]);
       });
@@ -1002,7 +1001,7 @@
 
     /** IP ทั้งหมดของอุปกรณ์ (PC มี 1 ค่า, Router มีได้พอร์ตละ 1 ค่า) */
     ipsOf(dev) {
-      if (isHost(dev)) return dev.ip ? [dev.ip] : [];
+      if (hasOneIp(dev)) return dev.ip ? [dev.ip] : [];
       if (hasStack(dev)) return this.ifaces(dev).filter((x) => x.ip).map((x) => x.ip);
       return [];
     }
@@ -1063,7 +1062,7 @@
         key: port + '.' + x.vlan,
         name: x.vlan ? `${p.name}.${x.vlan}` : p.name,
         mac: p.mac,
-        link: this.isUp(p) ? p.link : null,
+        link: this.isUp(p) ? p.link || 'wifi' : null,
         ip: x.ip,
         mask: x.mask,
         nat: x.nat,
@@ -1119,7 +1118,8 @@
 
     /** เลือกเส้นทางไปหา IP ปลายทาง คืน {port, nextHop} หรือ null ถ้าไปไม่ได้ */
     routeTo(dev, dstIp) {
-      if (isHost(dev)) {
+      if (hasOneIp(dev)) {
+        if (!dev.ip) return null;
         if (sameSubnet(dev.ip, dstIp, dev.mask)) return { port: 0, nextHop: dstIp };
         return dev.gateway ? { port: 0, nextHop: dev.gateway } : null;
       }
@@ -1412,52 +1412,6 @@
       if (changed.size) for (const dev of this.devices.values()) for (const key of [...dev.macTable.keys()]) if (key.includes('|00:00:5e:00:01:')) dev.macTable.delete(key);
     }
 
-    /* ---------- Wi-Fi: จับคู่ Laptop กับ Access Point ที่ใกล้ที่สุดซึ่ง SSID และรหัสผ่านตรงกัน ---------- */
-    apsInRange(dev) {
-      return [...this.devices.values()]
-        .filter((d) => d.type === 'ap' && !d.dark)
-        .map((ap) => ({ ap, distance: Math.hypot(ap.x - dev.x, ap.y - dev.y) }))
-        .filter((x) => x.distance <= wifiRange(x.ap))
-        .sort((a, b) => a.distance - b.distance);
-    }
-
-    updateWireless() {
-      let changed = false;
-      for (const dev of this.devices.values()) {
-        if (dev.type !== 'laptop') continue;
-        const id = 'wifi_' + dev.id;
-        const current = this.links.get(id);
-        const match = this.apsInRange(dev)
-          .map((x) => x.ap)
-          .filter((ap) => ap.ssid && ap.ssid === dev.wifi.ssid && ap.password === dev.wifi.password);
-        const target = match.find((ap) => (current && current.b.dev === ap.id) || ap.ports.some((p) => p.wireless && !p.link));
-        if (current && target && current.b.dev === target.id) continue;
-        if (current) {
-          this.removeLink(id, true);
-          changed = true;
-        }
-        if (!target) continue;
-        changed = true;
-        const port = target.ports.findIndex((p) => p.wireless && !p.link);
-        dev.ports[0].link = id;
-        target.ports[port].link = id;
-        this.links.set(id, { id, wireless: true, a: { dev: dev.id, port: 0 }, b: { dev: target.id, port } });
-      }
-      // เครื่องย้ายจุดเชื่อมต่อแล้ว ให้ Switch และ Access Point เรียนรู้ MAC ใหม่
-      if (changed) for (const dev of this.devices.values()) dev.macTable.clear();
-    }
-
-    /** คำอธิบายสถานะ Wi-Fi ของ Laptop */
-    wifiStatus(dev) {
-      const link = this.links.get(dev.ports[0].link);
-      if (link) return { ok: true, text: `เชื่อมต่อกับ ${this.devices.get(link.b.dev).name} แล้ว` };
-      if (!dev.wifi.ssid) return { ok: false, text: 'ยังไม่ได้เลือกเครือข่าย Wi-Fi' };
-      const near = this.apsInRange(dev).filter((x) => x.ap.ssid === dev.wifi.ssid);
-      if (!near.length) return { ok: false, text: `ไม่พบสัญญาณ “${dev.wifi.ssid}” ในระยะ` };
-      if (!near.some((x) => x.ap.password === dev.wifi.password)) return { ok: false, text: 'รหัสผ่าน Wi-Fi ไม่ถูกต้อง' };
-      return { ok: false, text: 'Access Point มีเครื่องเชื่อมต่อเต็มแล้ว' };
-    }
-
     /** ปลายอีกด้านของสายที่ต่อกับ dev:port */
     peer(devId, portIdx) {
       const dev = this.devices.get(devId);
@@ -1699,6 +1653,7 @@
       return `${name} ${f.routing.op === 'summary' ? 'Summary LSA' : 'LSA'}${area} ของ ${f.routing.origin} (${f.routing.routes.length} วง)`;
     }
     if (f.kind === 'CDP' || f.kind === 'LLDP') return NL.L2.describe(f);
+    if (f.kind === 'EAPOL') return NL.Wifi.describe(f);
     if (NL.Mgmt.KINDS[f.kind]) return NL.Mgmt.describe(f);
     if (NL.Apps.KINDS[f.kind]) return NL.Apps.describe(f);
     if (f.kind === 'BGP') return `BGP Update จาก AS ${f.routing.as} (${f.routing.routes.length} วง)`;
@@ -1820,11 +1775,17 @@
     }
 
     /** portIdx -1 = ส่งจาก SVI ของ Switch Layer 3 เข้า VLAN ใน frame.vlan */
-    transmit(dev, portIdx, frame, delay) {
+    transmit(dev, portIdx, frame, delay, direct) { // direct = เลือกพอร์ตแล้ว ไม่ต้องหาทางออกอีก
       if (portIdx < 0) return this.switchOut(dev, -1, frame.vlan, frame, delay).count > 0;
-      if (!this.net.isUp(dev.ports[portIdx])) return false;
+      if (dev.ports[portIdx].radio) return this.radioOut(dev, portIdx, frame, delay);
+      if (dev.type === 'ap' && !direct && !frame.near && frame.src === dev.ports[0].mac) return this.apSend(dev, frame, delay);
+      if (!this.net.isUp(dev.ports[portIdx], frame.kind === 'EAPOL')) return false;
       const peer = this.net.peer(dev.id, portIdx);
-      if (!peer) return false;
+      return Boolean(peer) && this.launch(dev, portIdx, peer, frame, delay);
+    }
+
+    /** ปล่อยเฟรมเข้าสายหรือคลื่นไปหา peer */
+    launch(dev, portIdx, peer, frame, delay) {
       if (frame.hops >= MAX_HOPS || this.queue.length >= MAX_QUEUE) {
         if (!this.loopWarned) {
           this.loopWarned = true;
@@ -1959,13 +1920,16 @@
       const fromDev = this.net.devices.get(item.from);
       if (!dev || !this.net.links.has(item.linkId)) return;
       let result;
-      if (!this.net.isUp(dev.ports[item.toPort])) result = { action: 'drop', note: `พอร์ต ${dev.ports[item.toPort].name} ปิดไปแล้วระหว่างที่เฟรมกำลังมา จึงไม่ได้รับ` };
+      const login = item.frame.kind === 'EAPOL';
+      if (!this.net.isUp(dev.ports[item.toPort], login) || (this.net.links.get(item.linkId).hold && !login)) result = { action: 'drop', note: `พอร์ต ${dev.ports[item.toPort].name} ปิดไปแล้วระหว่างที่เฟรมกำลังมา จึงไม่ได้รับ` };
       else if (item.lost) result = { action: 'lost', note: `เฟรมหายระหว่างทาง ไปไม่ถึง ${dev.name} ผู้ส่งไม่รู้ตัวจนกว่าจะรอคำตอบจนหมดเวลา${item.frame.tcp ? ' ซึ่ง TCP จะส่งซ้ำให้เอง' : ''}` };
       else if ((item.frame.kind === 'CDP' || item.frame.kind === 'LLDP') && dev.type !== 'hub') result = this.nearbyReceive(dev, item.toPort, item.frame);
+      else if (login) result = this.eapReceive(dev, item.toPort, item.frame);
       else if (NL.isPhone(dev)) result = this.phoneReceive(dev, item.toPort, item.frame);
       else if (isHost(dev)) result = this.hostReceive(dev, item.toPort, item.frame);
       else if (dev.type === 'hub') result = this.hubReceive(dev, item.toPort, item.frame);
       else if (dev.type === 'ap') result = this.apReceive(dev, item.toPort, item.frame);
+      else if (dev.ports[item.toPort].radio) result = this.radioReceive(dev, item.toPort, item.frame);
       else if (dev.type === 'router') result = this.routerReceive(dev, item.toPort, item.frame);
       else result = this.switchReceive(dev, item.toPort, item.frame);
 
@@ -2184,6 +2148,8 @@
     /** Access Point: สะพานเชื่อม Wi-Fi กับสาย LAN */
     apReceive(dev, inPort, frame) {
       dev.macTable.set(frame.src, { vlan: 1, mac: frame.src, port: inPort });
+      const own = this.apOwn(dev, inPort, frame);
+      if (own) return own;
       const entry = frame.dst === BROADCAST ? null : dev.macTable.get(frame.dst);
       if (entry && entry.port === inPort) return { action: 'drop', note: 'ปลายทางอยู่ฝั่งเดียวกับที่รับเข้ามา จึงทิ้งเฟรม' };
       if (entry && dev.ports[entry.port].link && this.transmit(dev, entry.port, frame)) {
@@ -2333,7 +2299,9 @@
         this.sendPacket(dev, route, reply);
         return { action: 'accept', note: `${verb} ส่งกลับผ่าน Relay ${q.giaddr}` };
       }
-      this.transmit(dev, 0, { ...reply, src: dev.ports[0].mac, dst: q.chaddr, hops: 0 });
+      const packet = { ...reply, src: dev.ports[0].mac, dst: q.chaddr, hops: 0 };
+      if (dev.answer) dev.answer(packet); // Router แจก IP เองทาง Wi-Fi (wifi.js)
+      else this.transmit(dev, 0, packet);
       return { action: 'accept', note: verb };
     }
 
@@ -3030,6 +2998,8 @@
         this.transmit(dev, iface.port, { ...packet, vlan: iface.vlan || undefined, src: iface.mac, dst: packet.dhcp.chaddr, hops: 0 });
         return { action: 'forward', note: `DHCP Relay ส่งคำตอบจาก Server ต่อให้เครื่องลูกทางพอร์ต ${iface.name}` };
       }
+      const air = frame.kind === 'DHCP' && dev.airDhcp && dev.airDhcp.on && this.net.ifaces(dev).find((x) => dev.ports[x.port].radio);
+      if (air) return this.airDhcpServe(dev, air, frame); // เครื่องลูกคืน IP
       if (frame.mg) return this.manageReceive(dev, frame);
       if (frame.tcp) return this.tcpReceive(dev, frame);
       if (frame.kind !== 'ICMP') return { action: 'drop', note: 'Router ไม่ได้เปิดบริการนี้' };
@@ -3045,6 +3015,7 @@
 
     /** DHCP Relay: เปลี่ยน Broadcast ของเครื่องลูกเป็นแพ็กเก็ตส่งตรงไปหา Server ต่างวง */
     relayRequest(dev, port, frame) {
+      if (dev.airDhcp && dev.airDhcp.on && port.port >= 0 && dev.ports[port.port].radio) return this.airDhcpServe(dev, port, frame);
       if (!port.helper) return { action: 'drop', note: `Router ไม่ส่ง Broadcast ข้ามวง และพอร์ต ${port.name} ไม่ได้ตั้ง DHCP Relay` };
       const route = this.net.routeTo(dev, port.helper);
       if (!route) return { action: 'drop', note: `ไม่มีเส้นทางไปหา DHCP Server ${port.helper}` };
@@ -3106,7 +3077,7 @@
         hops: 0,
         arp: {
           op: 'request',
-          senderIp: isHost(dev) ? dev.ip : iface.ip,
+          senderIp: hasOneIp(dev) ? dev.ip : iface.ip,
           senderMac: mac,
           targetIp: ip,
           targetMac: '00:00:00:00:00:00',
@@ -3319,6 +3290,7 @@
   NL.validateHostIp = validateHostIp;
   NL.describeFrame = describeFrame;
   NL.isHost = isHost;
+  NL.hasOneIp = hasOneIp;
   NL.isRouter = isRouter;
   NL.hasStack = hasStack;
   NL.exportDevice = exportDevice;
@@ -3332,9 +3304,7 @@
   NL.PORT_TEXT = PORT_TEXT;
   NL.normalName = normalName;
   NL.validPort = validPort;
-  NL.wifiRange = wifiRange;
   NL.modelOf = () => undefined; // devices.js ใส่ของจริงให้
-  NL.WIFI_RANGE = WIFI_RANGE;
   NL.isValidRouteMask = isValidRouteMask;
   NL.networkOf = networkOf;
   NL.prefixLength = prefixLength;

@@ -253,6 +253,7 @@ h2, h3, p { margin: 0; }
 .link.fiber .wire { stroke: var(--wifi); stroke-width: 3; }
 .link.wifi { pointer-events: none; }
 .link.wifi .wire { stroke: var(--wifi); stroke-width: 2.5; stroke-dasharray: 3 7; stroke-linecap: round; }
+.link.wifi.hold .wire { stroke: var(--bad); stroke-dasharray: 2 10; } /* 802.1X ยังไม่ให้ผ่าน */
 .wifi-range { fill: var(--wifi-soft); stroke: var(--wifi); stroke-width: 1.5; stroke-dasharray: 6 6; pointer-events: none; }
 .link text { font: 12px var(--mono); fill: var(--ink-soft); text-anchor: middle; paint-order: stroke; stroke: var(--halo); stroke-width: 4px; pointer-events: none; }
 #ghost-link { stroke: var(--amber-deep); stroke-width: 2.5; stroke-dasharray: 7 5; pointer-events: none; }
@@ -269,7 +270,7 @@ h2, h3, p { margin: 0; }
 .packet.tls rect { fill: var(--tls); }
 .packet.ndp rect, .packet.icmpv6 rect, .packet.dhcpv6 rect { fill: var(--ipv6); }
 .packet.esp rect { fill: var(--vpn); }
-.packet.ssh rect, .packet.telnet rect, .packet.syslog rect, .packet.ntp rect, .packet.snmp rect, .packet.radius rect, .packet.tacacs rect, .packet.tftp rect { fill: var(--manage); }
+.packet.ssh rect, .packet.telnet rect, .packet.syslog rect, .packet.ntp rect, .packet.snmp rect, .packet.radius rect, .packet.tacacs rect, .packet.tftp rect, .packet.capwap rect, .packet.eapol rect { fill: var(--manage); }
 .packet.smtp rect, .packet.pop3 rect, .packet.ftp rect { fill: var(--apps); }
 .packet.rip rect, .packet.ospf rect, .packet.bgp rect, .packet.cdp rect, .packet.lldp rect { fill: var(--routing); }
 .badge circle { stroke: var(--packet-line); stroke-width: 2; }
@@ -350,6 +351,7 @@ h2, h3, p { margin: 0; }
 .events tbody tr:hover { background: var(--hover); }
 .events tbody tr.active { background: var(--row-on); }
 .k-arp { color: var(--arp); font-weight: 600; }
+.events tbody tr.active td[class^="k-"] { color: inherit; }
 .k-dhcp { color: var(--dhcp); font-weight: 600; }
 .k-dns { color: var(--dns); font-weight: 600; }
 .k-http { color: var(--http); font-weight: 600; }
@@ -458,6 +460,9 @@ h2, h3, p { margin: 0; }
 .form .choice label { display: flex; align-items: center; gap: 7px; }
 .form input:disabled { background: var(--sub); color: var(--ink-soft); }
 .grid-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); align-items: end; gap: 8px; }
+.grid-form label[hidden] { display: none; }
+.air-live > * { margin: 0 0 8px; }
+.air-live > .section-title { margin-top: 14px; }
 .grid-form.stack { grid-template-columns: minmax(0, 1fr); }
 .grid-form.stack button { justify-self: start; }
 .grid-form label { display: grid; gap: 2px; min-width: 0; }

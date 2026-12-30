@@ -86,12 +86,14 @@
 
   const httpRows = (f) => (f.http ? [['HTTP', f.http.op === 'request' ? 'GET /' : '200 OK']] : []);
 
+  /** เฟรมที่ไม่มี IP: ARP, CDP, LLDP และ 802.1X  คืนแถวของโปรโตคอลนั้น หรือ null */
+  const linkRows = (f) => (f.arp ? arpRows(f) : f.near ? nearRows(f) : f.eap ? NL.Wifi.details(f) : null);
+
   /** แถวทั้งหมดของแผงเหตุการณ์ */
   function summary(ev) {
     const f = ev.frame;
     const rows = [['พอร์ตที่รับ', ev.inPort], ...macRows(f)];
-    if (f.kind === 'ARP') return [...rows, ...arpRows(f)];
-    if (f.near) return [...rows, ...nearRows(f)];
+    if (linkRows(f)) return [...rows, ...linkRows(f)];
     return [
       ...rows, ...ipRows(f), ...(NL.Mgmt.KINDS[f.kind] ? NL.Mgmt.details(f) : []), ...(f.app ? NL.Apps.details(f) : []), ...icmpRows(f), ...dhcpRows(f),
       ...(f.kind === 'ESP' ? [['ข้างใน', 'เข้ารหัสไว้ทั้งแพ็กเก็ต เครื่องระหว่างทางไม่เห็น IP และเนื้อหาจริง']] : []),
@@ -106,6 +108,7 @@
   function identity(f) {
     if (f.kind === 'ARP') return `ARP ${f.arp.op} ${f.arp.senderMac} ${f.arp.senderIp} ${f.arp.targetIp}`;
     if (f.near) return `${f.kind} ${f.src}`;
+    if (f.eap) return `${f.kind} ${f.eap.id} ${f.eap.op}`;
     const part = f.icmp ? `${f.icmp.type} ${f.icmp.seq}` : f.tcp ? `${f.tcp.dir} ${f.tcp.flags} ${f.tcp.seq} ${f.tcp.retry || 0}` : f.dhcp ? f.dhcp.op : f.dhcp6 ? f.dhcp6.op : f.dns ? f.dns.op : f.mg ? f.mg.op : `${f.ip.src} ${f.ip.dst}`;
     return `${f.kind} ${NL.conversationId(f) || ''} ${part}`;
   }
@@ -142,6 +145,7 @@
   function etherType(f) {
     if (f.kind === 'ARP') return '0x0806 (ARP)';
     if (f.kind === 'LLDP') return '0x88CC (LLDP)';
+    if (f.kind === 'EAPOL') return '0x888E (802.1X)';
     if (f.kind === 'CDP') return 'LLC/SNAP (CDP)';
     return isSix(f) ? '0x86DD (IPv6)' : '0x0800 (IPv4)';
   }
@@ -157,7 +161,7 @@
   function physical(net, ev) {
     const dev = net.devices.get(ev.toId);
     const port = dev && dev.ports.find((p) => p.name === ev.inPort);
-    const link = port && port.link ? net.links.get(port.link) : null;
+    const link = port ? net.links.get(port.link || (port.radio && 'wifi_' + ev.fromId)) : null;
     const rows = [['จาก', ev.from], ['ถึง', ev.to], ['พอร์ตที่รับ', ev.inPort || '-']];
     if (link) rows.push(['สื่อ', link.wireless ? 'คลื่นวิทยุ (Wi-Fi)' : link.cable === 'fiber' ? 'ไฟเบอร์ ส่งด้วยแสง' : 'สายทองแดง ส่งด้วยไฟฟ้า']);
     return { n: 1, proto: link && link.wireless ? 'Wi-Fi' : 'สัญญาณ', bytes: 0, rows };
@@ -187,6 +191,7 @@
     if (dev.type === 'hub') return 1;
     if (ev.action === 'accept') return 7;
     if (dev.type === 'ap') return 2;
+    if (ev.frame.eap) return 2;
     if (dev.type === 'switch') return ev.action === 'forward' && dev.layer3 && dev.svis.length && ev.frame.ip && net.ifaces(dev).some((x) => x.mac === ev.frame.dst || x.vmac === ev.frame.dst) ? 3 : 2;
     if (dev.type === 'router') return dev.acl.length || dev.zones.length || dev.ports.some((p) => p.nat) ? 4 : 3;
     return ev.frame.dst !== dev.ports[0].mac && ev.frame.dst !== NL.BROADCAST ? 2 : 4;
@@ -203,8 +208,7 @@
     const l2 = [...macRows(f).filter(([label]) => label !== 'VLAN Tag'), ...(f.vlan ? [['VLAN Tag (802.1Q)', f.vlan]] : []), ['EtherType', etherType(f)]];
     const head = { n: 2, proto: f.vlan ? 'Ethernet + 802.1Q' : 'Ethernet', bytes: f.vlan ? 18 : 14, rows: l2 };
     layers.push(head);
-    if (f.arp) layers.push({ n: 2, proto: 'ARP', bytes: 28, rows: arpRows(f) });
-    else if (f.near) layers.push({ n: 2, proto: f.kind, bytes: 60, rows: nearRows(f) });
+    if (linkRows(f)) layers.push({ n: 2, proto: f.kind, bytes: f.arp ? 28 : 60, rows: linkRows(f) });
     else {
       const [number, name] = carried(f);
       layers.push({ n: 3, proto: isSix(f) ? 'IPv6' : 'IPv4', bytes: isSix(f) ? 40 : 20, rows: [...ipRows(f), ['ข้างในเป็น', `${number} (${name})`]] });

@@ -101,7 +101,7 @@
       if (dev.zones.length) parts.push(dev.zones.map((x) => `zone security ${x}`));
       for (const port of dev.ports) {
         const extra = port.cost !== 10 ? [` ip ospf cost ${port.cost}`] : [];
-        parts.push([`interface ${port.name}`, ...addressLines(port, dev.routing), ...extra, ...NL.L2.cliLines(dev, port), ...portLines(port)]);
+        parts.push([`interface ${port.name}`, ...addressLines(port, dev.routing), ...extra, ...NL.Wifi.cliLines(dev, port), ...NL.L2.cliLines(dev, port), ...portLines(port)]);
         for (const x of port.subs) parts.push([`interface ${port.name}.${x.vlan}`, ` encapsulation dot1q ${x.vlan}`, ...addressLines(x, dev.routing)]);
       }
     }
@@ -207,7 +207,7 @@
   const exported = (dev) => copyOf(NL.exportDevice(dev));
 
   /** ค่าโรงงาน: เหลือแค่ตัวเครื่อง ชื่อบนผัง และ MAC */
-  const blank = (json) => ({ id: json.id, type: json.type, ...(json.model ? { model: json.model } : {}), name: json.name, x: json.x, y: json.y, ports: json.ports.map(({ name, mac }) => ({ name, mac })), startup: json.startup, ...(json.bindings ? { bindings: json.bindings } : {}) });
+  const blank = (json) => ({ id: json.id, type: json.type, ...(json.model ? { model: json.model } : {}), name: json.name, x: json.x, y: json.y, ports: json.ports.map(({ name, mac }) => ({ name, mac })), startup: json.startup, ...(json.airLeases ? { airLeases: json.airLeases } : {}), ...(json.bindings ? { bindings: json.bindings } : {}) });
 
   const LINE_LIMIT = 2000;
 
@@ -323,14 +323,18 @@
     const names = [];
     const add = (name) => names.includes(name) || names.push(name);
     const isSwitch = dev.type === 'switch';
-    const real = (index) => (dev.ports[index] ? dev.ports[index].name : fail(`ไม่มีพอร์ตนี้ เครื่องนี้มี ${dev.ports[0].name} ถึง ${dev.ports[dev.ports.length - 1].name}`));
+    const wired = dev.ports.filter((p) => !p.radio);
+    const radio = dev.ports.find((p) => p.radio);
+    const last = `${wired[0].name} ถึง ${wired[wired.length - 1].name}${radio ? ` และ ${radio.name}` : ''}`;
+    const real = (index) => (wired[index] ? wired[index].name : fail(`ไม่มีพอร์ตนี้ เครื่องนี้มี ${last}`));
     for (const part of value.toLowerCase().replace(/\s+/g, '').split(',')) {
       const svi = part.match(/^vlan(\d{1,4})$/);
       const sub = part.match(/^(?:lan(\d)|(?:g|gi|gigabitethernet|f|fa|fastethernet)0\/(\d))\.(\d{1,4})$/);
       const plain = part.match(/^(p|lan)(\d{1,2})(?:-(?:p|lan)?(\d{1,2}))?$/);
       // ชื่อพอร์ตของเครื่องจริง: Switch เริ่มที่ 0/1 ส่วน Router เริ่มที่ 0/0
       const other = part.match(/^(?:g|gi|gigabitethernet|f|fa|fastethernet)0\/(\d{1,2})(?:-(\d{1,2}))?$/);
-      if (svi && isSwitch) add(`vlan${number(svi[1], 1, 4094, 'VLAN')}`);
+      if (radio && (part === radio.name || part === 'dot11radio0')) add(radio.name);
+      else if (svi && isSwitch) add(`vlan${number(svi[1], 1, 4094, 'VLAN')}`);
       else if (sub && !isSwitch) add(`${real(sub[1] ? Number(sub[1]) - 1 : Number(sub[2]))}.${number(sub[3], 2, 4094, 'VLAN')}`);
       else if ((plain && (plain[1] === 'p') === isSwitch) || other) {
         const base = plain || isSwitch ? 1 : 0;
@@ -338,7 +342,7 @@
         const to = (plain ? plain[3] : other[2]) === undefined ? from : Number(plain ? plain[3] : other[2]) - base;
         if (to < from) fail(`ช่วงพอร์ต “${part}” ไม่ถูกต้อง`);
         for (let i = from; i <= to; i++) add(real(i));
-      } else fail(`ไม่รู้จักพอร์ต “${part}” ของเครื่องนี้มี ${real(0)} ถึง ${real(dev.ports.length - 1)}${isSwitch ? ' และ vlan10' : ' และ Sub-interface เช่น lan1.10'}`);
+      } else fail(`ไม่รู้จักพอร์ต “${part}” ของเครื่องนี้มี ${last}${isSwitch ? ' และ vlan10' : ' และ Sub-interface เช่น lan1.10'}`);
     }
     if (!many && names.length > 1) fail('เลือกหลายพอร์ตใช้ interface range');
     return names;
@@ -775,8 +779,8 @@
     return cx.dev.natStatic.some((n) => n.inside === x.inside && n.outside === x.outside) ? undefined : old(cx, 'add', 'static', x.inside, 'to', x.outside);
   }, 'router');
   on(CONFIG, 'no ip nat inside source static <ค่า...>', 'ลบ NAT แบบ Static', (cx, p) => old(cx, 'remove', 'static', pairOf(p['ค่า']).inside), 'router');
-  on(CONFIG, 'ip nat pool <ชื่อชุด> <ค่า...>', 'IP ภายนอกหลายตัว: <ip แรก> <ip สุดท้าย> [netmask <mask>]', async (cx, p) => {
-    const hit = p['ค่า'].match(/^(\S+) +(\S+)(?: +(?:netmask|prefix-length) +\S+)?$/i) || fail('วิธีใช้: ip nat pool <ชื่อ> <ip แรก> <ip สุดท้าย> netmask <mask>');
+  on(CONFIG, 'ip nat pool <ชื่อชุด> <ค่า...>', 'IP ภายนอกหลายตัว: <ตั้งแต่> <ถึง> [netmask <mask>]', async (cx, p) => {
+    const hit = p['ค่า'].match(/^(\S+) +(\S+)(?: +(?:netmask|prefix-length) +\S+)?$/i) || fail('วิธีใช้: ip nat pool <ชื่อ> <ตั้งแต่> <ถึง> netmask <mask>');
     await old(cx, 'set', 'natpool', `${ip4(hit[1], 'IP แรก')}-${ip4(hit[2], 'IP สุดท้าย')}`, ...(cx.dev.natPool.overload ? ['overload'] : []));
   }, 'router');
   const dropPool = (cx) => (cx.dev.natPool.start ? old(cx, 'set', 'natpool', 'off') : fail('ยังไม่มี Pool'));
@@ -788,7 +792,7 @@
       return;
     }
     const { start, end } = cx.dev.natPool;
-    if (!start) fail('ยังไม่มี Pool สร้างก่อนด้วย ip nat pool <ชื่อ> <ip แรก> <ip สุดท้าย> netmask <mask>');
+    if (!start) fail('ยังไม่มี Pool สร้างก่อนด้วย ip nat pool <ชื่อ> <ตั้งแต่> <ถึง> netmask <mask>');
     await old(cx, 'set', 'natpool', `${start}-${end}`, ...(hit[1] ? ['overload'] : []));
   }, 'router');
   const openAcl = (mode) => (cx) => {
@@ -990,6 +994,28 @@
     if (name.split('.')[1] !== p.vlan) fail(`NetLab ใช้เลขหลังจุดเป็นเลข VLAN ให้ใช้ interface ${name.split('.')[0]}.${p.vlan}`);
   }));
 
+  // Wi-Fi ในตัวของ Router: อยู่ใต้ interface wlan1
+  const air = (key, value) => each((cx, name, p) => {
+    if (!portOf(cx.dev, name).radio) fail('คำสั่งนี้ใช้กับ interface wlan1 ของ Router ที่มี Wi-Fi');
+    return old(cx, 'set', 'wifi', key, ...(typeof value === 'function' ? value(p) : value).split(' '));
+  });
+  on('rport', 'ssid <ชื่อ...>', 'ชื่อ Wi-Fi', air('ssid', (p) => p['ชื่อ']));
+  on('rport', 'encryption <แบบ>', Object.keys(NL.Wifi.SECURITY).join(', '), air('security', (p) => p['แบบ'].toLowerCase()));
+  on('rport', 'no encryption', 'เปิดให้เข้าโดยไม่ใช้รหัส', air('security', 'open'));
+  on('rport', 'wpa-psk <รหัส>', 'รหัสผ่าน Wi-Fi 8 ตัวขึ้นไป', air('password', (p) => p['รหัส']));
+  on('rport', 'no wpa-psk', 'ลบรหัสผ่าน Wi-Fi', air('password', 'off'));
+  on('rport', 'band <คลื่น>', 'คลื่น 2.4, 5 หรือ 6 GHz', air('band', (p) => p['คลื่น']));
+  on('rport', 'channel <ช่อง>', 'ช่องสัญญาณ หรือ auto', air('channel', (p) => p['ช่อง'].toLowerCase()));
+  on('rport', 'no channel', 'เลือกช่องให้เอง', air('channel', 'auto'));
+  on('rport', 'power local <ระดับ>', 'กำลังส่ง high, medium หรือ low', air('power', (p) => p['ระดับ'].toLowerCase()));
+  on('rport', 'radius-server host <ip>', 'Server ที่ตรวจผู้ใช้ของ 802.1X', air('radius', (p) => p.ip));
+  on('rport', 'radius-server host <ip> key <กุญแจ>', 'Server ที่ตรวจผู้ใช้ของ 802.1X', air('radius', (p) => `${p.ip} ${p['กุญแจ']}`));
+  on('rport', 'no radius-server host', 'เลิกใช้ RADIUS', air('radius', 'off'));
+  on('rport', 'ip dhcp pool <ตั้งแต่> <ถึง>', 'ช่วง IP ที่แจกทาง Wi-Fi', air('dhcp', (p) => `${p['ตั้งแต่']}-${p['ถึง']}`));
+  on('rport', 'ip dhcp pool <ตั้งแต่> <ถึง> <dns>', 'ช่วง IP ที่แจกทาง Wi-Fi พร้อม DNS', air('dhcp', (p) => `${p['ตั้งแต่']}-${p['ถึง']} ${p.dns}`));
+  on('rport', 'no ip dhcp pool', 'เลิกแจก IP ทาง Wi-Fi', air('dhcp', 'off'));
+  on(BOTH, 'show wireless', 'Wi-Fi ช่องสัญญาณ และเครื่องที่เกาะอยู่', show('wifi'), 'router');
+
   // เพื่อนบ้าน ความเร็ว ไฟเลี้ยง และ STP ของพอร์ต
   for (const [proto, about] of [['cdp', 'บอกและฟังเพื่อนบ้านด้วย CDP'], ['lldp', 'บอกและฟังเพื่อนบ้านด้วย LLDP (มาตรฐานกลาง)']]) {
     on(CONFIG, `${proto} run`, about, (cx) => old(cx, 'set', proto, 'on'));
@@ -1185,6 +1211,7 @@
 
   /** คำอธิบายของคำที่ยังต้องพิมพ์ต่อ */
   const GROUPS = {
+    encryption: 'ความปลอดภัยของ Wi-Fi', 'radius-server': 'RADIUS Server ของ 802.1X', host: 'IP ของ Server', key: 'กุญแจร่วม', pool: 'ช่วง IP ที่แจก',
     username: 'ผู้ใช้ของเครื่องนี้', line: 'การเข้าจากเครื่องอื่น', vty: 'สาย SSH และ Telnet', transport: 'วิธีเข้าที่อนุญาต', input: 'วิธีเข้าที่อนุญาต', aaa: 'ตรวจผู้ใช้กับ Server กลาง', 'radius-server': 'RADIUS Server', 'tacacs-server': 'TACACS+ Server',
     logging: 'บันทึกเหตุการณ์ (Syslog)', ntp: 'เทียบเวลา', 'snmp-server': 'ให้ดูและแก้ค่าด้วย SNMP', community: 'รหัสของ SNMP', banner: 'ข้อความก่อนเข้าเครื่อง', key: 'กุญแจของ SSH', enable: 'รหัสของคำสั่ง enable', ssh: 'เข้าเครื่องอื่นแบบเข้ารหัส',
     zone: 'Zone ของ Firewall', 'zone-pair': 'กฎระหว่าง Zone', 'zone-member': 'Zone ของพอร์ต', security: 'Firewall แบบ Zone', crypto: 'VPN ระหว่างสาขา', dhcp: 'DHCP', arp: 'ตาราง ARP และการตรวจ ARP', snooping: 'กัน DHCP ปลอม', inspection: 'กัน ARP ปลอม', match: 'วงที่ต้องเข้าอุโมงค์',

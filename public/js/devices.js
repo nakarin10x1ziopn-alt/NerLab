@@ -6,6 +6,7 @@
  *
  * label = ชื่อในเมนู, prefix = ชื่อบนผัง (ตามด้วยเลข), tone = สีของไอคอน (คลาส tone-* ใน style.css), icon = เส้นของไอคอน
  * watts = กำลังไฟเมื่อรับไฟจากสาย LAN (PoE) ไม่มี = รับไฟแบบนี้ไม่ได้
+ * radio = ลำดับพอร์ตที่เป็นคลื่น Wi-Fi ของ Router (นับจาก 0)
  * ports = จำนวนพอร์ต (ไม่เกิน 16 ตามที่เซิร์ฟเวอร์รับ), range = ระยะ Wi-Fi, data = ค่าเริ่มต้นตอนวาง, words = คำค้นเพิ่ม
  * ไฟล์นี้ไม่ยุ่งกับ DOM และหน้าผู้สอนโหลดด้วย
  */
@@ -15,7 +16,7 @@
   const NL = window.NL;
   const HOME = 'NetLab-WiFi'; // ตรงกับ SSID เริ่มต้นของ Access Point จึงต่อได้เองเมื่ออยู่ในระยะ
   const IOT = 'NetLab-IoT';
-  const wifi = (ssid) => ({ dhcp: true, wifi: { ssid, password: '' } });
+  const wifi = (ssid, old) => ({ dhcp: true, wifi: { ssid, password: '', ...(old ? { wpa: 'wpa2' } : {}) } }); // old = ยังไม่รองรับ WPA3
   const web = (title, extra) => ({ services: { web: { on: true, port: 80, title, ...extra } } });
 
   const MODELS = {
@@ -59,6 +60,12 @@
       type: 'router', group: 'network', tone: 'router', label: 'Router สาขา', prefix: 'BranchRouter', ports: 2,
       about: 'Router ขนาดเล็ก 2 พอร์ต ต่อวงภายในกับวงภายนอก', words: 'branch small router เล็ก',
       icon: 'M-13-10v20M13-10v20M-9 0h18M-5-4l-4 4 4 4M5-4l4 4-4 4',
+    },
+    wifirouter: {
+      type: 'router', group: 'network', tone: 'router', label: 'Router Wi-Fi', prefix: 'WiFiRouter', ports: 5, radio: 4,
+      about: 'Router ในบ้านที่มี Wi-Fi ในตัว แจก IP ทาง Wi-Fi มาให้แล้ว มีพอร์ตสาย 4 พอร์ต และ wlan1 รับได้ 8 เครื่อง', words: 'wireless home router wifi ไวไฟ บ้าน',
+      data: { ports: [{}, {}, {}, {}, { ip: '192.168.50.1', mask: '255.255.255.0' }], ssid: HOME, airDhcp: { on: true, start: '192.168.50.100', end: '192.168.50.150', dns: '' } },
+      icon: 'M-13 3h26v9h-26zM-8 7.500h.1M-3 7.500h.1M3 7.500h5M-9 3v-8M9 3v-8M-5-6a7.500 7.500 0 0 1 10 0M-2.500-2.500a4 4 0 0 1 5 0',
     },
     outdoor: {
       type: 'ap', watts: 25, group: 'network', tone: 'ap', label: 'เสา Wi-Fi ภายนอก', prefix: 'OutdoorAP', range: 520,
@@ -132,6 +139,11 @@
       about: 'เปิดบริการ DHCP มาให้แล้ว เหลือแค่ตั้ง IP และช่วงที่จะแจก', words: 'แจก ip อัตโนมัติ',
       icon: 'M-13-12H1v24h-14zM-9-6h6M-9 0h6M9-7V7M5 3l4 4 4-4',
     },
+    wlc: {
+      type: 'server', group: 'server', tone: 'ap', label: 'ตัวควบคุม AP', prefix: 'WLC', data: { services: { wlc: { on: true } } },
+      about: 'ตั้งชื่อ Wi-Fi และความปลอดภัยที่เดียว แล้วส่งให้ Access Point ทุกตัว เหลือแค่ตั้ง IP', words: 'wireless lan controller wifi capwap',
+      icon: 'M-14 2h28v10h-28zM-9 7h.1M-4 7h12M0 2v-5M-9-7a13 13 0 0 1 18 0M-4.500-3a6.500 6.500 0 0 1 9 0',
+    },
     nas: {
       type: 'server', group: 'server', tone: 'server', label: 'NAS', prefix: 'NAS', data: web('ไฟล์ที่แชร์ในสำนักงาน'),
       about: 'ที่เก็บไฟล์ร่วมกัน เปิดดูผ่านเว็บได้ เหลือแค่ตั้ง IP', words: 'storage file เก็บไฟล์ ฮาร์ดดิสก์',
@@ -154,22 +166,22 @@
       icon: 'M-13-9L8-5 6 4l-21-4zM-3 3v9h-9M8-1h5',
     },
     sensor: {
-      type: 'laptop', group: 'smart', tone: 'smart', label: 'เซนเซอร์อุณหภูมิ', prefix: 'Sensor', data: wifi(IOT),
+      type: 'laptop', group: 'smart', tone: 'smart', label: 'เซนเซอร์อุณหภูมิ', prefix: 'Sensor', data: wifi(IOT, true),
       about: 'ต่อ Wi-Fi ของ IoT Gateway และรับ IP อัตโนมัติ', words: 'sensor temperature เซ็นเซอร์',
       icon: 'M-6 2v-12a3 3 0 0 1 6 0V2a6 6 0 1 1-6 0zM-3-5V7M5-9h5M5-3h5',
     },
     bulb: {
-      type: 'laptop', group: 'smart', tone: 'smart', label: 'หลอดไฟอัจฉริยะ', prefix: 'Light', data: wifi(IOT),
+      type: 'laptop', group: 'smart', tone: 'smart', label: 'หลอดไฟอัจฉริยะ', prefix: 'Light', data: wifi(IOT, true),
       about: 'ต่อ Wi-Fi ของ IoT Gateway และรับ IP อัตโนมัติ', words: 'smart light bulb ไฟ',
       icon: 'M-4 6c0-4-5-5-5-10a9 9 0 0 1 18 0C9 1 4 2 4 6zM-3 11h6',
     },
     lock: {
-      type: 'laptop', group: 'smart', tone: 'smart', label: 'ล็อกประตูอัจฉริยะ', prefix: 'DoorLock', data: wifi(IOT),
+      type: 'laptop', group: 'smart', tone: 'smart', label: 'ล็อกประตูอัจฉริยะ', prefix: 'DoorLock', data: wifi(IOT, true),
       about: 'ต่อ Wi-Fi ของ IoT Gateway และรับ IP อัตโนมัติ', words: 'smart door lock กุญแจ',
       icon: 'M-9-2H9v14H-9zM-5-2v-5a5 5 0 0 1 10 0v5M0 4v3',
     },
     aircon: {
-      type: 'laptop', group: 'smart', tone: 'smart', label: 'แอร์อัจฉริยะ', prefix: 'AirCon', data: wifi(IOT),
+      type: 'laptop', group: 'smart', tone: 'smart', label: 'แอร์อัจฉริยะ', prefix: 'AirCon', data: wifi(IOT, true),
       about: 'ต่อ Wi-Fi ของ IoT Gateway และรับ IP อัตโนมัติ', words: 'air conditioner เครื่องปรับอากาศ',
       icon: 'M-14-10h28V1h-28zM-9-4H9M-7 6v5M0 6v6M7 6v5',
     },

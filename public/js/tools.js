@@ -132,7 +132,7 @@
   function endpointsOf(net) {
     const list = [];
     for (const dev of net.devices.values()) {
-      if (NL.isHost(dev)) list.push({ key: dev.id + '|', dev, iface: null, ip: dev.ip, mask: dev.mask, port: 0, tag: dev.voiceVlan || 0, up: net.isUp(dev.ports[0]) });
+      if (NL.isHost(dev) || (dev.type === 'ap' && dev.ip)) list.push({ key: dev.id + '|', dev, iface: null, ip: dev.ip, mask: dev.mask, port: 0, tag: dev.voiceVlan || 0, up: net.isUp(dev.ports[0]) });
       else if (NL.hasStack(dev)) for (const x of net.ifaces(dev)) list.push({ key: `${dev.id}|${x.key}`, dev, iface: x, ip: x.ip, mask: x.mask, port: x.port, tag: x.vlan, up: Boolean(x.link) });
     }
     return list;
@@ -158,25 +158,32 @@
       else queue.push({ dev: start.dev, port: start.port, tag: start.tag });
       while (queue.length) {
         const from = queue.shift();
-        const peer = net.peer(from.dev.id, from.port);
-        if (!peer || !net.isUp(peer.dev.ports[peer.port])) continue;
-        const mark = `${peer.dev.id}|${peer.port}|${from.tag}`;
-        if (seen.has(mark)) continue;
-        seen.add(mark);
-        const at = peer.dev;
-        if (NL.isHost(at)) {
-          if (peer.port === 0 ? from.tag === (at.voiceVlan || 0) : !at.voiceVlan && !from.tag) join(at.id + '|');
-          if (NL.isPhone(at) && !from.tag) queue.push({ dev: at, port: 1 - peer.port, tag: 0 }); // คอมพิวเตอร์ที่ต่อหลังโทรศัพท์
-        } else if (at.type === 'router') join(`${at.id}|${peer.port}.${from.tag}`);
-        else if (at.type === 'switch') {
-          const port = at.ports[peer.port];
-          const vlan = NL.vlanIn(port, from.tag);
-          if (!vlan || net.stpBlocks(port, vlan)) continue;
-          if (NL.hasStack(at)) join(`${at.id}|v.${vlan}`);
-          spread(at, vlan, peer.port);
-        } else at.ports.forEach((p, index) => {
-          if (p.link && index !== peer.port) queue.push({ dev: at, port: index, tag: from.tag });
-        });
+        for (const peer of net.peersAt(from.dev.id, from.port)) {
+          if (!net.isUp(peer.dev.ports[peer.port])) continue;
+          const mark = `${peer.dev.id}|${peer.port}|${from.tag}`;
+          if (seen.has(mark)) continue;
+          seen.add(mark);
+          const at = peer.dev;
+          if (NL.isHost(at)) {
+            if (peer.port === 0 ? from.tag === (at.voiceVlan || 0) : !at.voiceVlan && !from.tag) join(at.id + '|');
+            if (NL.isPhone(at) && !from.tag) queue.push({ dev: at, port: 1 - peer.port, tag: 0 }); // คอมพิวเตอร์ที่ต่อหลังโทรศัพท์
+          } else if (at.type === 'router') {
+            join(`${at.id}|${peer.port}.${from.tag}`);
+            if (at.ports[peer.port].radio) queue.push({ dev: at, port: peer.port, tag: from.tag }); // เครื่องอื่นใน Wi-Fi เดียวกัน
+          }
+          else if (at.type === 'switch') {
+            const port = at.ports[peer.port];
+            const vlan = NL.vlanIn(port, from.tag);
+            if (!vlan || net.stpBlocks(port, vlan)) continue;
+            if (NL.hasStack(at)) join(`${at.id}|v.${vlan}`);
+            spread(at, vlan, peer.port);
+          } else {
+            if (at.type === 'ap') join(at.id + '|');
+            at.ports.forEach((p, index) => {
+              if (p.link && index !== peer.port) queue.push({ dev: at, port: index, tag: from.tag });
+            });
+          }
+        }
       }
       for (const x of members) if (!groups.has(x.key)) groups.set(x.key, members);
     }
@@ -195,10 +202,11 @@
       while (queue.length) {
         const dev = net.devices.get(queue.shift());
         dev.ports.forEach((p, index) => {
-          const peer = net.isUp(p) && net.peer(dev.id, index);
-          if (!peer || found.has(peer.dev.id)) return;
-          found.set(peer.dev.id, number);
-          queue.push(peer.dev.id);
+          for (const peer of net.isUp(p) ? net.peersAt(dev.id, index) : []) {
+            if (found.has(peer.dev.id)) continue;
+            found.set(peer.dev.id, number);
+            queue.push(peer.dev.id);
+          }
         });
       }
     }
@@ -240,7 +248,8 @@
     for (const dev of devices) {
       if (NL.isHost(dev)) auditHost(net, dev, near(dev.id + '|'), owns, known, add);
       else if (dev.type === 'hub' || dev.type === 'switch' || dev.type === 'ap' || dev.type === 'router') {
-        if (!dev.ports.some((p) => p.link)) add('warn', dev, 'ยังไม่ได้ต่อสาย', 'เดินสายไปหาอุปกรณ์อื่น หรือลบออกถ้าไม่ใช้');
+        if (NL.Wifi.hasRadio(dev)) auditAir(net, dev, add);
+        if (!dev.ports.some((p) => p.link) && !(dev.type === 'router' && net.airLinks(dev).length)) add('warn', dev, 'ยังไม่ได้ต่อสาย', 'เดินสายไปหาอุปกรณ์อื่น หรือลบออกถ้าไม่ใช้');
       }
       if (NL.isRouter(dev)) auditRouter(net, dev, near, owns, add);
       if (dev.type === 'server') auditServer(net, dev, known, add);
@@ -282,6 +291,26 @@
     }
   }
 
+  /** Access Point และ Router ที่มี Wi-Fi: ช่องชนกัน, 802.1X, ตัวควบคุม และช่วงแจก IP */
+  function auditAir(net, dev, add) {
+    const { Wifi } = NL;
+    if (!Wifi.isOn(dev)) return;
+    for (const { ap, kind } of net.airNear(dev)) {
+      if (!kind || !dev.radio.channel || (ap.radio.channel && ap.id < dev.id)) continue; // คู่เดียวกันบอกครั้งเดียว
+      add('warn', dev, `ช่อง ${dev.air.channel} ${kind === 'same' ? 'ชนกับ' : `ทับบางส่วนกับช่อง ${ap.air.channel} ของ`} ${ap.name} เครื่องที่อยู่ตรงกลางข้อมูลจะหาย`, dev.radio.band === '2.4' ? 'ใช้ช่อง 1, 6 หรือ 11 คนละช่อง หรือให้เลือกช่องเอง' : 'เปลี่ยนเป็นคนละช่อง หรือให้เลือกช่องเอง');
+    }
+    if (Wifi.SECURITY[Wifi.securityOf(dev)].login) {
+      if (!dev.radius.ip) add('bad', dev, 'Wi-Fi ใช้ 802.1X แต่ยังไม่ได้ตั้ง RADIUS Server', 'ใส่ IP และกุญแจร่วมของ RADIUS Server ในหน้า Wi-Fi');
+      else if (dev.type === 'ap' && !dev.ip) add('bad', dev, 'Access Point ไม่มี IP จึงถาม RADIUS Server ไม่ได้', 'ตั้ง IP ในแท็บ IP และตัวควบคุม');
+    }
+    const join = net.joinStatus(dev);
+    if (join && !join.ok && !join.wait) add('bad', dev, join.text, 'ตรวจ IP ของ Access Point และเปิดบริการควบคุม AP ที่ Server');
+    if (dev.airDhcp && dev.airDhcp.on) {
+      const port = dev.ports[Wifi.radioPort(dev)];
+      if (!port.ip || ![dev.airDhcp.start, dev.airDhcp.end].every((ip) => NL.sameSubnet(ip, port.ip, port.mask))) add('bad', dev, `ช่วงที่แจกทาง Wi-Fi อยู่คนละวงกับ ${port.name}`, `ตั้ง IP ของ ${port.name} และช่วงที่แจกให้อยู่วงเดียวกัน`);
+    }
+  }
+
   function auditHost(net, dev, segment, owns, known, add) {
     const port = dev.ports[0];
     if (!port.link) {
@@ -289,6 +318,8 @@
       else add('warn', dev, 'ยังไม่ได้ต่อสาย', 'เดินสายไปหา Switch หรือ Router');
       return;
     }
+    const wifi = net.links.get(port.link);
+    if (wifi.hold && wifi.auth.state === 'fail') add('bad', dev, net.wifiStatus(dev).text, 'ตรวจชื่อผู้ใช้และรหัสที่เครื่องนี้ กับกุญแจร่วมและผู้ใช้ที่ RADIUS Server');
     if (!net.isUp(port)) return; // แจ้งเรื่องพอร์ตปิดไปแล้ว
     if (!dev.ip) {
       if (dev.v6now && dev.v6now.addr) return;

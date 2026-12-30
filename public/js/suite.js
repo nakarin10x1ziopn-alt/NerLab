@@ -105,6 +105,7 @@
   /** รันทั้งชุดในสำเนา  onResult(ลำดับ, {ok, pass, text}) ถูกเรียกทีละข้อ */
   async function run(net, items, onResult) {
     const sim = copyOf(net);
+    await sim.wifiReady(); // เครื่องที่ใช้ 802.1X ต้องยืนยันตัวตนในสำเนาก่อน
     const results = [];
     for (const [i, item] of items.entries()) {
       const result = await attempt(sim, item);

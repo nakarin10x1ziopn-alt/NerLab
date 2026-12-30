@@ -357,6 +357,7 @@
     if (f.kind === 'NTP') return reply ? `NTP ตอบเวลา ${q.time}` : `NTP ถามเวลาจาก ${f.ip.dst}`;
     if (f.kind === 'SNMP') return q.verb === 'trap' ? `SNMP Trap จาก ${f.ip.src}` : reply ? `SNMP Response ${q.error ? 'ผิดพลาด' : `${q.values.length} ค่า`}` : `SNMP ${q.verb} ${q.name || 'ทั้งหมด'}`;
     if (f.kind === 'TFTP') return reply ? `TFTP ตอบ ${q.error ? 'ผิดพลาด' : `ไฟล์ ${q.name}`}` : `TFTP ${q.verb === 'put' ? 'ส่ง' : 'ขอ'}ไฟล์ ${q.name}`;
+    if (f.kind === 'CAPWAP') return reply ? `CAPWAP ส่งค่า Wi-Fi “${q.profile.ssid}” ให้ AP` : `CAPWAP ${q.name} ขอค่าจากตัวควบคุม ${f.ip.dst}`;
     const name = f.kind === 'TACACS' ? 'TACACS+' : 'RADIUS';
     return reply ? `${name} ${q.ok ? 'Accept ให้ผ่าน' : 'Reject ไม่ให้ผ่าน'}` : `${name} ขอตรวจผู้ใช้ ${f.kind === 'TACACS' ? '(เข้ารหัสทั้งหมด)' : q.user}`;
   }
@@ -381,6 +382,7 @@
     }
     if (f.kind === 'RADIUS') rows.push(...(q.user ? [['ชื่อผู้ใช้', q.user], ['รหัสผ่าน', 'เข้ารหัสด้วยกุญแจร่วม']] : []), ...(q.op === 'reply' ? [['ผล', q.ok ? 'Access-Accept' : 'Access-Reject']] : []));
     if (f.kind === 'TACACS') rows.push(['ข้างใน', 'เข้ารหัสทั้งแพ็กเก็ตด้วยกุญแจร่วม']);
+    if (f.kind === 'CAPWAP') rows.push(...(q.profile ? [['ชื่อ Wi-Fi', q.profile.ssid], ['ความปลอดภัย', NL.Wifi.SECURITY[q.profile.security].label], ['รหัสและกุญแจ', 'เข้ารหัสด้วย DTLS']] : [['AP', `${q.name} (${q.model})`]]));
     if (f.kind === 'TFTP') {
       rows.push(['ไฟล์', q.name]);
       if (q.error) rows.push(['ผล', q.error]);
@@ -398,7 +400,7 @@
     /** ส่งคำขอแบบ UDP แล้วรอคำตอบ คืน {reply, from} หรือ {error}  once = ไม่ต้องรอ */
     async askUdp(dev, ip, kind, mg, once) {
       const gen = this.generation;
-      if (NL.isHost(dev) && !dev.ip) return { error: 'เครื่องนี้ยังไม่มี IP' };
+      if (NL.hasOneIp(dev) && !dev.ip) return { error: 'เครื่องนี้ยังไม่มี IP' };
       const id = 'mg' + Math.random().toString(36).slice(2, 10);
       if (this.net.ownIps(dev).includes(ip)) return { error: `${ip} เป็นของเครื่องนี้เอง` };
       const route = dev.ports.some((p) => this.net.isUp(p)) ? this.net.routeTo(dev, ip) : null;
@@ -452,6 +454,10 @@
         if (!services.aaa.key || services.aaa.key !== q.key) return { action: 'drop', note: 'กุญแจร่วมไม่ตรงกับที่ตั้งไว้ อ่านคำขอไม่ออก จึงทิ้งโดยไม่ตอบ' };
         const user = services.aaa.users.find((x) => x.name === q.user && x.secret === q.pass);
         return user ? answer({ ok: true, level: user.level }, `ชื่อและรหัสของ ${q.user} ถูกต้อง สิทธิ์ระดับ ${user.level}`) : answer({ ok: false }, `ไม่มีผู้ใช้ ${q.user} หรือรหัสผิด`);
+      }
+      if (frame.kind === 'CAPWAP') {
+        if (!services || !services.wlc.on) return closed('ควบคุม AP');
+        return answer({ profile: NL.Wifi.profileOf(services.wlc) }, `รู้จัก ${q.name} แล้ว ส่งชื่อ Wi-Fi “${services.wlc.ssid}” และค่าความปลอดภัยไปให้`);
       }
       if (frame.kind === 'TFTP') {
         if (!services || !services.files.tftp) return closed('TFTP');
@@ -735,7 +741,7 @@
 
   NL.Mgmt = {
     PORT, SEVERITY, TRANSPORTS, LOGINS, USER_MAX, HOST_MAX, FILE_MAX, FILE_SIZE,
-    KINDS: { SSH: 1, TELNET: 1, SYSLOG: 1, NTP: 1, SNMP: 1, RADIUS: 1, TACACS: 1, TFTP: 1 },
+    KINDS: { SSH: 1, TELNET: 1, SYSLOG: 1, NTP: 1, SNMP: 1, RADIUS: 1, TACACS: 1, TFTP: 1, CAPWAP: 1 },
     isManaged, isToken, isFileName, isDomain, mgmtSettings, serviceSettings, applySettings, exportSettings, sshProblem, takesTelnet,
     timeText, EDIT, SHOW, edit, setLines, cliParts, clockText, log, snmpValues, describe, details, connect, remoteLine, parseUrl,
   };

@@ -50,6 +50,7 @@
     const [base, tag, extra] = String(name || '').split('.');
     const port = portIndex(dev, base);
     if (tag === undefined) return { port, vlan: 0 };
+    if (dev.ports[port].radio) fail(`${base} เป็น Wi-Fi จึงแบ่ง Sub-interface ไม่ได้`);
     const vlan = Number(tag);
     if (extra !== undefined || !Number.isInteger(vlan) || vlan < 2 || vlan > 4094) fail('Sub-interface ต้องเป็นชื่อพอร์ตตามด้วย VLAN 2 ถึง 4094 เช่น lan1.10');
     return { port, vlan };
@@ -84,6 +85,7 @@
   }
 
   function peerText(net, dev, port) {
+    if (dev.ports[port].radio) return `Wi-Fi ${net.airLinks(dev).length} clients`;
     const peer = net.peer(dev.id, port);
     return peer ? `${peer.dev.name} ${peer.dev.ports[peer.port].name}` : '-';
   }
@@ -401,6 +403,7 @@
       lines.push(...extraConfig(iface.name, iface));
     }
     for (const port of dev.ports) lines.push(...NL.L2.setLines(dev, port), ...commonConfig(port));
+    lines.push(...NL.Wifi.setLines(dev));
     if (dev.routing) lines.push(`set routing ${dev.routing}`);
     if (dev.routing6) lines.push(`set routing6 ${dev.routing6}`);
     for (const x of dev.zoneRules) lines.push(`add policy ${x.from} to ${x.to} ${x.proto}`);
@@ -505,6 +508,10 @@
 
   const ROUTER_SHOW = {
     ...NEAR_SHOW,
+    wifi({ net, dev }, print) {
+      if (!NL.Wifi.hasRadio(dev)) fail('Router รุ่นนี้ไม่มี Wi-Fi');
+      NL.Wifi.showLines(net, dev).forEach((x) => print(x));
+    },
     links: showLinks,
     ports({ net, dev }, print) {
       const rows = net.ifaces(dev).flatMap((x) => {
@@ -747,6 +754,14 @@
   const PORT_USAGE = 'set port <พอร์ต> ตามด้วย up, down, desc <ข้อความ>, access <vlan>, trunk, allowed <vlan|all>, native <vlan>, security ..., trust ..., channel ... หรือ speed, duplex, mdix, poe, voice, portfast, bpduguard, bpdufilter, guard, stpcost, storm, stormaction, raguard, cdp, lldp';
 
   const ROUTER_SET = {
+    wifi({ net, dev }, [key], raw) {
+      try {
+        NL.Wifi.edit(net, dev, key, raw.slice(1).join(' '));
+      } catch (err) {
+        fail(err.message);
+      }
+      return 'บันทึกแล้ว';
+    },
     cdp: (ctx, words) => setNearby(ctx, 'cdp', words),
     lldp: (ctx, words) => setNearby(ctx, 'lldp', words),
     name: (ctx, words) => setName(ctx, words),
@@ -1157,6 +1172,10 @@
       'ACL (IPv6 ใช้คำว่า acl6)',
       '  add acl deny icmp from 192.168.2.0/24 to any in lan1     remove acl 1',
       '  set acl default permit|deny     set acl stateful|silent on|off',
+      'Wi-Fi (Router รุ่นที่มี wlan1)',
+      '  show wifi     set wifi ssid <ชื่อ>     set wifi password <รหัส>|off     set wifi band 2.4|5|6     set wifi channel <เลข>|auto',
+      `  set wifi security ${Object.keys(NL.Wifi.SECURITY).join('|')}`,
+      '  set wifi power high|medium|low     set wifi radius <ip> <กุญแจ>|off     set wifi dhcp <ip แรก>-<ip สุดท้าย> [dns]|off',
       'Firewall แบบ Zone (ต่าง Zone คุยไม่ได้จนกว่าจะมีกฎ)',
       '  add zone INSIDE     set zone lan1 INSIDE|off     remove zone INSIDE',
       '  add policy INSIDE to OUTSIDE any|icmp|dns|dhcp|http|https|esp     remove policy INSIDE to OUTSIDE any',

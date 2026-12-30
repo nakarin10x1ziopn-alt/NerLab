@@ -43,14 +43,14 @@
      */
     function portForm(dev, body, id, columns, extra) {
       const form = el('form', { className: 'router-form', id, noValidate: true });
-      const cells = dev.ports.map((port) => columns.map(([, edit]) => (edit ? edit(port) : null)));
+      const cells = dev.ports.map((port) => columns.map(([, edit]) => (edit && !port.wireless ? edit(port) : null)));
       cells.forEach((row, i) => row.forEach((cell) => {
         if (cell) cell.node.id = `${id}-${cell.key}-${i}`;
       }));
       if (extra) form.append(...extra.nodes);
-      form.append(el('div', { className: 'port-table' }, [wideTable(['พอร์ต', ...columns.map(([head]) => head)], dev.ports.map((port, i) => [
+      form.append(el('div', { className: 'port-table' }, [wideTable(['พอร์ต', ...columns.map(([head]) => head)], dev.ports.map((port, i) => (port.wireless ? null : [ // พอร์ต Wi-Fi ไม่มีสาย จึงไม่อยู่ในตาราง
         portCell(dev, i), ...columns.map(([, , show], c) => (cells[i][c] ? cells[i][c].node : show(port, i))),
-      ]))]));
+      ])).filter(Boolean))]));
       if (dev.type === 'switch') form.append(...portIssues(dev));
       const error = alertLine();
       form.append(error, el('button', { type: 'submit', className: 'primary', textContent: 'บันทึก' }));

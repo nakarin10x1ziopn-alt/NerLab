@@ -12,6 +12,7 @@
   const host = (type) => (id, name, x, y, ip, gateway, extra) => ({ id, type, name, x, y, ip: ip || '', mask: MASK, gateway: gateway || '', ...extra });
   const pc = host('pc');
   const server = host('server');
+  const laptop = host('laptop');
   const box = (type, id, name, x, y, extra) => ({ id, type, name, x, y, ...extra });
   const wire = (a, portA, b, portB) => ({ id: `${a}.${portA}-${b}.${portB}`, a: { dev: a, port: portA }, b: { dev: b, port: portB } });
   const lan = (ip, extra) => ({ ip, mask: MASK, ...extra });
@@ -486,6 +487,42 @@
         { on: 'sv-services', look: 'ไม่มีเครื่องไหนเทียบเวลาได้เลย ให้ดูที่ Server', where: 'AdminServer แท็บดูแลเครือข่าย เลือก บันทึกและเวลา', answer: 'AdminServer ปิดบริการ NTP อยู่', apply: (lab) => { at(lab, 'sv0').services.ntp.on = false; } },
         { on: 'snmp', look: 'ลอง snmpget จาก AdminPC แล้วใช้ show snmp ที่ Switch0', where: 'Switch0 แท็บดูแลเครื่อง เลือก Syslog NTP SNMP', answer: 'Community ของ Switch0 ไม่ใช่ lab-read', apply: (lab) => { at(lab, 'sw0').mgmt.snmpRo = 'lab-reed'; } },
         { on: 'acl', look: 'Ping ข้ามวงได้ แต่บางบริการไม่ผ่าน ใช้ show access-lists ที่ Router0', where: 'Router0 แท็บ ACL', answer: 'Router0 มีกฎห้าม SSH อยู่', apply: (lab) => { at(lab, 'r0').acl = [{ action: 'deny', proto: 'ssh', src: '0.0.0.0', srcMask: '0.0.0.0', dst: '0.0.0.0', dstMask: '0.0.0.0', port: -1, vlan: 0 }]; } },
+      ],
+    },
+    {
+      key: 'wireless',
+      title: 'Wi-Fi ของบริษัท',
+      about: 'ตัวควบคุม AP, 802.1X, RADIUS และช่องสัญญาณ',
+      lab: () => {
+        const user = (name, secret) => ({ ssid: 'Company', user: name, password: secret });
+        return {
+          devices: [
+            box('switch', 'sw0', 'Switch0', 0, -180),
+            server('wlc', 'WLC0', -250, -180, '192.168.1.5', '', { model: 'wlc', services: { wlc: { on: true, ssid: 'Company', security: 'wpa2-enterprise', radio: { band: '2.4', power: 'medium' }, radius: { ip: '192.168.1.10', key: 'lab-key' } } } }),
+            server('sv0', 'RadiusServer', 250, -180, '192.168.1.10', '', { services: { aaa: { on: true, key: 'lab-key', users: [{ name: 'somchai', secret: 'lab123', level: 1 }, { name: 'somsri', secret: 'lab456', level: 1 }] }, web: { on: true, port: 80, title: 'ข่าวในบริษัท' } } }),
+            box('ap', 'ap0', 'AP0', -200, 0, { ip: '192.168.1.21', mask: MASK, wlc: '192.168.1.5' }), box('ap', 'ap1', 'AP1', 200, 0, { ip: '192.168.1.22', mask: MASK, wlc: '192.168.1.5' }),
+            laptop('lt0', 'Laptop0', -200, 150, '192.168.1.1', '', { dhcp: false, wifi: user('somchai', 'lab123') }), laptop('lt1', 'Laptop1', 200, 150, '192.168.1.2', '', { dhcp: false, wifi: user('somsri', 'lab456') }),
+          ],
+          links: [wire('wlc', 0, 'sw0', 0), wire('sv0', 0, 'sw0', 1), wire('ap0', 0, 'sw0', 2), wire('ap1', 0, 'sw0', 3)],
+        };
+      },
+      goal: 'somchai (รหัส lab123) ที่ Laptop0 และ somsri (รหัส lab456) ที่ Laptop1 ต้องเข้า Wi-Fi ชื่อ Company ด้วย 802.1X ได้ AP ทั้งสองตัวรับค่าจาก WLC0 (192.168.1.5)',
+      tasks: [
+        ['Laptop0 Ping ไป RadiusServer ได้', (c) => c.reach('lt0', 'sv0')],
+        ['Laptop1 Ping ไป RadiusServer ได้', (c) => c.reach('lt1', 'sv0')],
+        ['AP0 และ AP1 รับค่าจาก WLC0 แล้ว', (c) => ['ap0', 'ap1'].every((id) => c.find(id) && c.find(id).wlc === '192.168.1.5' && (c.net.joinStatus(c.find(id)) || {}).ok)],
+        ['Wi-Fi ยังใช้ 802.1X และไม่มีใครรบกวนกัน', (c) => ['ap0', 'ap1'].every((id) => c.find(id) && NL.Wifi.SECURITY[NL.Wifi.securityOf(c.find(id))].login) && c.all('laptop').every((d) => { const link = c.net.links.get(d.ports[0].link); return link && !link.loss; })],
+      ],
+      faults: [
+        { on: 'radius-key', look: 'Laptop เข้า Wi-Fi ไม่ได้ทั้งสองเครื่อง ดูข้อความในหน้าตั้งค่าของ Laptop0', where: 'WLC0 แท็บควบคุม AP เทียบกับ RadiusServer แท็บ AAA', answer: 'กุญแจร่วมที่ WLC0 ไม่ตรงกับ RadiusServer ต้องเป็น lab-key', apply: (lab) => { at(lab, 'wlc').services.wlc.radius.key = 'lab-kye'; } },
+        { on: 'radius-ip', look: 'Laptop เข้า Wi-Fi ไม่ได้ทั้งสองเครื่อง AP ถาม RADIUS ที่ IP ใด', where: 'WLC0 แท็บควบคุม AP', answer: 'IP ของ RADIUS Server ผิด ต้องเป็น 192.168.1.10', apply: (lab) => { at(lab, 'wlc').services.wlc.radius.ip = '192.168.1.100'; } },
+        { on: 'aaa', look: 'RadiusServer Ping ได้ แต่ไม่มีใครผ่าน 802.1X', where: 'RadiusServer แท็บดูแลเครือข่าย AAA', answer: 'บริการ AAA ปิดอยู่', apply: (lab) => { at(lab, 'sv0').services.aaa.on = false; } },
+        { on: 'user', look: 'Laptop0 เข้าได้ แต่ Laptop1 ถูกปฏิเสธ', where: 'RadiusServer แท็บดูแลเครือข่าย AAA', answer: 'ไม่มีผู้ใช้ somsri ใน RadiusServer', apply: (lab) => { at(lab, 'sv0').services.aaa.users.pop(); } },
+        { on: 'client', look: 'มีเครื่องเดียวที่ถูกปฏิเสธ ดูชื่อผู้ใช้และรหัสของเครื่องนั้น', where: 'Laptop0 แท็บตั้งค่า', answer: 'รหัสของ somchai ที่ Laptop0 ผิด ต้องเป็น lab123', apply: (lab) => { at(lab, 'lt0').wifi.password = 'lab321'; } },
+        { on: 'ap-ip', look: 'AP ตัวหนึ่งยังปล่อยชื่อ Wi-Fi เดิมของโรงงาน เพราะติดต่อตัวควบคุมไม่ได้', where: 'AP1 แท็บ IP และตัวควบคุม', answer: 'IP ของ AP1 อยู่คนละวง ต้องเป็น 192.168.1.22', apply: (lab) => { at(lab, 'ap1').ip = '192.168.11.22'; } },
+        { on: 'ap-wlc', look: 'AP ตัวหนึ่งยังปล่อยชื่อ Wi-Fi เดิมของโรงงาน', where: 'AP0 แท็บ IP และตัวควบคุม', answer: 'AP0 ใส่ IP ของตัวควบคุมผิด ต้องเป็น 192.168.1.5', apply: (lab) => { at(lab, 'ap0').wlc = '192.168.1.50'; } },
+        { on: 'service', look: 'AP ทั้งสองตัวไม่ได้ค่าจากตัวควบคุม', where: 'WLC0 แท็บควบคุม AP', answer: 'บริการควบคุม Access Point ปิดอยู่', apply: (lab) => { at(lab, 'wlc').services.wlc.on = false; } },
+        { on: 'band', look: 'AP ได้ค่าครบ แต่ Laptop อยู่นอกระยะ คลิก AP ดูวงสัญญาณ', where: 'WLC0 แท็บควบคุม AP', answer: 'กำลังส่งต่ำเกินไป ต้องเป็นระดับกลาง', apply: (lab) => { at(lab, 'wlc').services.wlc.radio.power = 'low'; } },
       ],
     },
     {
