@@ -14,8 +14,11 @@
   /* ------------------------------------------------------------------ */
   /* ตรวจเส้นทาง                                                          */
   /* ------------------------------------------------------------------ */
-  /** ข้อมูล ICMP ในเฟรม รวมที่ถูกห่ออยู่ในอุโมงค์ VPN */
-  const icmpOf = (frame) => frame.icmp || (frame.esp && frame.esp.sealed && frame.esp.sealed.icmp) || null;
+  /** ข้อมูล ICMP ในเฟรม รวมที่ถูกห่ออยู่ในอุโมงค์ VPN หรือ GRE (ซ้อนกันได้) */
+  function icmpOf(frame) {
+    const inner = (frame.esp && frame.esp.sealed) || (frame.gre && frame.gre.inner);
+    return frame.icmp || (inner && icmpOf(inner)) || null;
+  }
 
   /** ที่อยู่ปลายทางที่ใช้ทดสอบ  คืน {target} หรือ {error} */
   function pickTarget(net, from, to) {
@@ -69,6 +72,8 @@
   function stuckAtSource(net, from, target) {
     if (from.ports.every((p) => !net.isUp(p))) return 'ยังไม่ได้ต่อสาย หรือพอร์ตปิดอยู่';
     const route = target.includes(':') ? net.route6(from, target) : net.routeTo(from, target);
+    const gone = route && route.iface && route.iface.tunnel;
+    if (gone) return `ส่งเข้า ${route.iface.name} แล้ว แต่ Router อีกฝั่งยังไม่ได้ตั้งอุโมงค์กลับมา`;
     if (!route) return NL.isHost(from) ? 'ปลายทางอยู่ต่างวง แต่เครื่องนี้ยังไม่ได้ตั้ง Default Gateway' : `ไม่มีเส้นทางไป ${target} ในตาราง Routing`;
     const what = route.nextHop === target ? 'ปลายทาง' : 'Default Gateway หรือ Router ตัวถัดไป';
     return `ถามหา ${route.nextHop} (${what}) ในวงเดียวกันแล้วไม่มีใครตอบ ตรวจสาย, VLAN และ IP ของเครื่องนั้น`;
@@ -154,7 +159,10 @@
         const found = byKey.get(key);
         if (found && found.up && !members.includes(found)) members.push(found);
       };
-      if (start.iface && start.iface.svi) spread(start.dev, start.tag, -1);
+      if (start.iface && start.iface.tunnel) { // อุโมงค์เป็นวงของสองฝั่งเท่านั้น
+        const { peer } = net.tunnels.get(start.key) || {};
+        if (peer) join(`${peer.id}|${peer.key}`);
+      } else if (start.iface && start.iface.svi) spread(start.dev, start.tag, -1);
       else queue.push({ dev: start.dev, port: start.port, tag: start.tag });
       while (queue.length) {
         const from = queue.shift();
@@ -266,7 +274,7 @@
       for (const dev of devices) {
         if (!NL.isRouter(dev) || !net.ifaces(dev).some((x) => x.ip && x.link)) continue;
         const lost = [...wanted].filter(([, x]) => group.get(x.dev.id) === group.get(dev.id) && !net.routeTo(dev, x.ip)).map(([key]) => key.split('|')[0]);
-        if (lost.length) add('warn', dev, `ไม่มีเส้นทางไปวง ${lost.slice(0, 4).join(', ')}${lost.length > 4 ? ` และอีก ${lost.length - 4} วง` : ''}`, 'เพิ่ม Static Route หรือเปิด RIP/OSPF ในแท็บตาราง Routing');
+        if (lost.length) add('warn', dev, `ไม่มีเส้นทางไปวง ${lost.slice(0, 4).join(', ')}${lost.length > 4 ? ` และอีก ${lost.length - 4} วง` : ''}`, 'เพิ่ม Static Route หรือเปิด RIP, OSPF หรือ EIGRP ในแท็บตาราง Routing');
       }
     }
     return issues.sort((a, b) => (a.level === b.level ? 0 : a.level === 'bad' ? -1 : 1));
@@ -365,7 +373,7 @@
     const ifaces = net.ifaces(dev);
     for (const x of ifaces) {
       if (x.svi && x.ip && !x.link) add('warn', dev, `${x.name} ยังไม่ทำงาน เพราะไม่มีพอร์ตของ VLAN ${x.vlan} ที่ใช้อยู่`, 'ตั้งพอร์ตของ Switch ให้อยู่ใน VLAN นี้');
-      if (!x.svi && !x.vlan && x.link && !x.ip && !x.ip6 && !dev.ports[x.port].subs.length) add('warn', dev, `พอร์ต ${x.name} ต่อสายแล้วแต่ยังไม่มี IP`, 'ตั้ง IP ให้พอร์ตนี้ เพื่อเป็น Default Gateway ของวง');
+      if (!x.svi && !x.tunnel && !x.vlan && x.link && !x.ip && !x.ip6 && !dev.ports[x.port].subs.length) add('warn', dev, `พอร์ต ${x.name} ต่อสายแล้วแต่ยังไม่มี IP`, 'ตั้ง IP ให้พอร์ตนี้ เพื่อเป็น Default Gateway ของวง');
     }
     const used = ifaces.filter((x) => x.ip);
     used.forEach((a, i) => {
@@ -375,8 +383,9 @@
     for (const route of net.routingTable(dev)) {
       if (route.kind !== 'static') continue;
       const name = `${route.dest}/${size(route.mask)}`;
-      if (!route.active) add('bad', dev, `เส้นทางไป ${name} ใช้ไม่ได้ เพราะไม่มีพอร์ตที่ทำงานอยู่ในวงเดียวกับ ${route.via}`, 'แก้ Next Hop หรือตรวจพอร์ตที่ไปหา Router ตัวถัดไป');
-      else if (!near(`${dev.id}|${route.iface.key}`).some((x) => x.dev !== dev && owns(x, route.via))) add('bad', dev, `เส้นทางไป ${name} ชี้ไปที่ ${route.via} ซึ่งไม่มีเครื่องใดใช้`, 'ใช้ IP ของ Router ตัวถัดไปในวงเดียวกัน');
+      if (route.track && route.iface && !route.active) add('warn', dev, `เส้นทางไป ${name} ผ่าน ${route.via} ถูกพักไว้: ${net.trackOf(dev, route).why}`, 'แก้ทางหลักให้กลับมาถึงปลายทางของ IP SLA หรือตรวจค่า IP SLA');
+      else if (!route.active) add('bad', dev, `เส้นทางไป ${name} ใช้ไม่ได้ เพราะไม่มีพอร์ตที่ทำงานอยู่ในวงเดียวกับ ${route.via}`, 'แก้ Next Hop หรือตรวจพอร์ตที่ไปหา Router ตัวถัดไป');
+      else if (!route.iface.tunnel && !near(`${dev.id}|${route.iface.key}`).some((x) => x.dev !== dev && owns(x, route.via))) add('bad', dev, `เส้นทางไป ${name} ชี้ไปที่ ${route.via} ซึ่งไม่มีเครื่องใดใช้`, 'ใช้ IP ของ Router ตัวถัดไปในวงเดียวกัน');
     }
     const sides = new Set(ifaces.map((x) => x.nat).filter(Boolean));
     if (sides.size === 1) add('warn', dev, `ตั้ง NAT ${sides.has('inside') ? 'Inside แล้วแต่ยังไม่มี Outside' : 'Outside แล้วแต่ยังไม่มี Inside'}`, 'ตั้งพอร์ตฝั่งภายในเป็น Inside และฝั่งอินเทอร์เน็ตเป็น Outside');
@@ -395,7 +404,17 @@
       const twin = near(`${dev.id}|${x.key}`).find((y) => y.dev !== dev && y.iface && y.iface.standby && y.iface.standby.group === x.standby.group);
       if (twin && twin.iface.standby.ip !== x.standby.ip && dev.id < twin.dev.id) add('bad', dev, `Gateway สำรองกลุ่ม ${x.standby.group} ใช้ IP ร่วมไม่ตรงกับ ${twin.dev.name} (${x.standby.ip} กับ ${twin.iface.standby.ip})`, 'ตั้ง IP ร่วมให้เหมือนกันทั้งกลุ่ม');
     }
-    for (const x of dev.strangers || []) if (!x.why.includes('Passive')) add('warn', dev, `ใช้ ${dev.routing.toUpperCase()} กับ ${net.devices.get(x.id).name} ไม่ได้: ${x.why}`, 'ตั้งค่าสองฝั่งให้ตรงกันในแท็บตาราง Routing');
+    for (const x of dev.strangers || []) if (!x.why.includes('Passive')) add('warn', dev, `ใช้ ${NL.Routing.NAMES[NL.Routing.protocolOf(dev, ifaces.find((i) => i.key === x.key))]} กับ ${net.devices.get(x.id).name} ไม่ได้: ${x.why}`, 'ตั้งค่าสองฝั่งให้ตรงกันในแท็บตาราง Routing');
+    for (const x of dev.rt.tunnels) {
+      const { why } = net.tunnelState(dev, x.id);
+      if (why) add('bad', dev, `${NL.Routing.tunnelName(x.id)} ยังใช้ไม่ได้: ${why}`, 'แก้ในแท็บ Routing หัวข้อ GRE Tunnel ของ Router ทั้งสองฝั่ง');
+    }
+    const spoken = NL.Routing.protocolsOf(net, dev);
+    for (const x of dev.rt.redistribute) {
+      const idle = [x.to, x.from].find((p) => (NL.Routing.PROTOCOLS.includes(p) && !spoken.includes(p)) || (p === 'bgp' && !(dev.bgp && dev.bgp.as)));
+      if (idle) add('warn', dev, `ตั้งให้นำ ${NL.Routing.NAMES[x.from]} ไปประกาศใน ${NL.Routing.NAMES[x.to]} แต่เครื่องนี้ไม่ได้ใช้ ${NL.Routing.NAMES[idle]}`, 'เลือกโปรโตคอลให้พอร์ตในแท็บตาราง Routing');
+    }
+    for (const x of dev.rt.policies) if (!used.some((i) => NL.sameSubnet(i.ip, x.via, i.mask))) add('warn', dev, `Policy Routing ลำดับ ${x.seq} ใช้ Next Hop ${x.via} ซึ่งไม่อยู่วงเดียวกับพอร์ตใด`, 'ใช้ IP ของ Router ตัวถัดไปที่ต่อตรงกัน');
     for (const x of dev.bgpPeers || []) if (!x.up) add('bad', dev, `BGP กับ ${x.ip} ยังไม่เชื่อมต่อ: ${x.why}`, 'ตรวจ AS และ IP เพื่อนบ้านในแท็บ BGP');
     for (const x of dev.vpns || []) {
       const state = net.vpnState(dev, x);
@@ -443,11 +462,11 @@
       });
     }
     if (NL.isRouter(dev)) {
-      const origin = { connected: 'ต่อตรง', static: 'Static', rip: 'RIP', ospf: 'OSPF', bgp: 'BGP' };
+      const origin = { connected: 'ต่อตรง', static: 'Static', rip: 'RIP', ospf: 'OSPF', eigrp: 'EIGRP', bgp: 'BGP' };
       const state = (x) => (x.best ? '' : x.active ? ' (สำรอง)' : ' (ใช้ไม่ได้)');
       list.push({
         title: 'ตาราง Routing', headers: ['ปลายทาง', 'ส่งต่อไปที่', 'พอร์ต', 'ที่มา'], empty: 'ยังว่าง ตั้ง IP ให้พอร์ตก่อน',
-        rows: net.routingTable(dev).map((x) => [`${x.dest}/${size(x.mask)}`, x.via || '-', x.iface ? x.iface.name : '-', origin[x.kind] + state(x)]),
+        rows: net.routingTable(dev).map((x) => [`${x.dest}/${size(x.mask)}`, x.via || '-', x.iface ? x.iface.name : '-', origin[x.kind] + (x.ext ? ' จากนอก' : '') + (x.drop ? ' (วงที่รวมไว้ ทิ้งวงย่อยที่ไม่มีจริง)' : '') + state(x)]),
       });
       const six = dev.type === 'router' ? net.routingTable6(dev) : [];
       if (six.length) {

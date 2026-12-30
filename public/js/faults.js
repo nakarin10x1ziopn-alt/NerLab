@@ -575,6 +575,43 @@
         { on: 'gateway', look: 'PC1 ใช้ ServerB ได้ แต่ ServerB คุยข้ามวงไม่ได้', where: 'ServerB แท็บตั้งค่า', answer: 'Default Gateway ของ ServerB ผิด ต้องเป็น 192.168.2.254', apply: (lab) => { at(lab, 'sv1').gateway = '192.168.2.253'; } },
       ],
     },
+    {
+      key: 'multi',
+      title: 'หลายโปรโตคอลและอุโมงค์ GRE',
+      about: 'OSPF, EIGRP, Redistribution, รหัสยืนยัน และ GRE Tunnel',
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -60, 110, '192.168.1.1', '192.168.1.254'), pc('pc1', 'PC1', 400, 110, '192.168.2.1', '192.168.2.254'), pc('pc2', 'PC2', -400, 110, '192.168.3.1', '192.168.3.254'),
+          box('router', 'hq', 'HQ', -60, -60, { routing: 'ospf', routes: [{ dest: '198.51.100.0', mask: MASK, via: '203.0.113.1' }], ports: [lan('192.168.1.254'), lan('10.0.1.1', { ospfKey: 'lab-ospf' }), lan('203.0.113.2', { igp: 'off' })], rt: { tunnels: [{ id: 1, ip: '172.16.0.1', mask: MASK, source: 'lan3', dest: '198.51.100.2' }] } }),
+          box('router', 'mid', 'Border', 100, -60, { routing: 'ospf', ports: [lan('10.0.1.2', { ospfKey: 'lab-ospf' }), lan('10.0.2.1', { igp: 'eigrp' })], rt: { as: 100, redistribute: [{ from: 'eigrp', to: 'ospf' }, { from: 'ospf', to: 'eigrp' }] } }),
+          box('router', 'br', 'Branch', 260, -60, { routing: 'eigrp', ports: [lan('192.168.2.254'), lan('10.0.2.2')], rt: { as: 100 } }),
+          box('router', 'isp', 'ISP', -230, -60, { ports: [lan('203.0.113.1'), lan('198.51.100.1')] }),
+          box('router', 'far', 'Remote', -400, -60, { routing: 'ospf', routes: [{ dest: '203.0.113.0', mask: MASK, via: '198.51.100.1' }], ports: [lan('192.168.3.254'), lan('198.51.100.2', { igp: 'off' })], rt: { tunnels: [{ id: 1, ip: '172.16.0.2', mask: MASK, source: 'lan2', dest: '203.0.113.2' }] } }),
+        ],
+        links: [wire('pc0', 0, 'hq', 0), wire('hq', 1, 'mid', 0), wire('mid', 1, 'br', 1), wire('br', 0, 'pc1', 0), wire('hq', 2, 'isp', 0), wire('isp', 1, 'far', 1), wire('far', 0, 'pc2', 0)],
+      }),
+      goal: 'HQ และ Border ใช้ OSPF Area 0 พร้อมรหัสยืนยัน lab-ospf, Border กับ Branch ใช้ EIGRP AS 100 โดย Border แลกเส้นทางให้ทั้งสองทิศทาง ส่วน Remote ต่อกับ HQ ด้วยอุโมงค์ GRE วง 172.16.0.0/24 ข้าม ISP แล้วใช้ OSPF บนอุโมงค์',
+      tasks: [
+        ['PC0 Ping ไป PC1 ได้', (c) => c.reach('pc0', 'pc1')],
+        ['PC0 Ping ไป PC2 ผ่านอุโมงค์ได้', (c) => c.reach('pc0', 'pc2')],
+        ['PC1 Ping ไป PC2 ได้', (c) => c.reach('pc1', 'pc2')],
+        ['HQ กับ Border ใช้รหัสยืนยัน และไม่มีใครเพิ่ม Static Route ไปวงภายใน', (c) => ['hq', 'mid'].every((id) => c.find(id) && c.find(id).ports.some((p) => p.ospfKey)) && c.all('router').every((d) => !d.routes.some((x) => /^(192\.168|10)\./.test(x.dest) || x.dest === '0.0.0.0'))],
+      ],
+      faults: [
+        { on: 'as', look: 'Border กับ Branch ไม่เห็นกัน อ่านเหตุผลในแท็บตาราง Routing', where: 'Branch แท็บตาราง Routing เลือก โปรโตคอลรายพอร์ต', answer: 'เลข AS ของ EIGRP ที่ Branch เป็น 200 ต้องเป็น 100', apply: (lab) => { at(lab, 'br').rt.as = 200; } },
+        { on: 'as', look: 'ใช้ show ip protocols ที่ Border ดูว่าพอร์ตใดใช้โปรโตคอลใด', where: 'Border พอร์ต lan2', answer: 'lan2 ของ Border ใช้ OSPF ตามเครื่อง ต้องเลือกเป็น EIGRP', apply: patchPort('mid', 1, { igp: '' }) },
+        { on: 'key', look: 'HQ กับ Border ต่อสายถึงกันแต่ไม่เป็นเพื่อนบ้าน', where: 'Border พอร์ต lan1', answer: 'รหัสยืนยันของ lan1 ที่ Border ผิด ต้องเป็น lab-ospf', apply: patchPort('mid', 0, { ospfKey: 'lab-0spf' }) },
+        { on: 'key', look: 'ใช้ show ip ospf neighbor ที่ HQ แล้วดูเหตุผลที่ไม่เป็นเพื่อนบ้าน', where: 'Border แท็บตาราง Routing เลือก โปรโตคอลรายพอร์ต', answer: 'Border ตั้ง Area 0 ผิดเป็น Area 5 ที่ lan1 ต้องเป็น Area 0', apply: patchPort('mid', 0, { area: 5 }) },
+        { on: 'key', look: 'OSPF ต้องมี DR ในวงเดียวกันอย่างน้อยหนึ่งตัว ใช้ show ip ospf interface', where: 'HQ และ Border พอร์ตที่ต่อหากัน', answer: 'ทั้งสองฝั่งตั้ง Priority เป็น 0 จึงไม่มี DR ต้องมีอย่างน้อยหนึ่งฝั่งที่มากกว่า 0', apply: (lab) => { at(lab, 'hq').ports[1].ospfPriority = 0; at(lab, 'mid').ports[0].ospfPriority = 0; } },
+        { on: 'share', look: 'HQ ไม่รู้จักวงของ Branch ดูว่า Border นำอะไรเข้า OSPF', where: 'Border แท็บตาราง Routing เลือก แลกและรวมเส้นทาง', answer: 'Border ไม่ได้นำ EIGRP เข้า OSPF', apply: (lab) => { at(lab, 'mid').rt.redistribute = [{ from: 'ospf', to: 'eigrp' }]; } },
+        { on: 'share', look: 'ขาไปถึงแต่ไม่มีคำตอบ ดูตาราง Routing ของ Branch', where: 'Border แท็บตาราง Routing เลือก แลกและรวมเส้นทาง', answer: 'Border ไม่ได้นำ OSPF เข้า EIGRP', apply: (lab) => { at(lab, 'mid').rt.redistribute = [{ from: 'eigrp', to: 'ospf' }]; } },
+        { on: 'tunnel', look: 'อุโมงค์ไม่ขึ้น ใช้ show interfaces tunnel ที่ HQ', where: 'HQ แท็บ VPN เลือก GRE Tunnel', answer: 'ปลายอุโมงค์ของ HQ ผิด ต้องเป็น 198.51.100.2', apply: (lab) => { at(lab, 'hq').rt.tunnels[0].dest = '198.51.100.20'; } },
+        { on: 'tunnel', look: 'อุโมงค์ขึ้นแต่ Remote ไม่เป็นเพื่อนบ้าน เทียบ IP ในอุโมงค์สองฝั่ง', where: 'Remote แท็บ VPN เลือก GRE Tunnel', answer: 'IP ในอุโมงค์ของ Remote อยู่คนละวง ต้องเป็น 172.16.0.2/24', apply: (lab) => { at(lab, 'far').rt.tunnels[0].ip = '172.16.1.2'; } },
+        { on: 'remote-route', look: 'Remote หาปลายอุโมงค์ไม่เจอ ดู Static Route ของ Remote', where: 'Remote แท็บตาราง Routing', answer: 'Remote ไม่มีเส้นทางไป 203.0.113.0/24 ต้องเพิ่มโดยส่งต่อไปที่ 198.51.100.1', apply: (lab) => { at(lab, 'far').routes = []; } },
+        { on: 'acl', look: 'อุโมงค์ตั้งถูกทั้งสองฝั่ง แต่ซอง GRE ถูกทิ้งที่ไหน ดูรายการเหตุการณ์', where: 'HQ แท็บ ACL', answer: 'ACL ของ HQ ห้าม GRE ต้องลบกฎนั้น', apply: patch('hq', { acl: [denyAll('gre')] }) },
+        { on: 'policy', look: 'ตาราง Routing ของ HQ ถูกต้อง แต่ข้อมูลไปผิดทาง ใช้ show route-map', where: 'HQ แท็บตาราง Routing เลือก เส้นทางตามเงื่อนไข', answer: 'HQ มี Policy Routing ส่งทุกอย่างจาก PC0 ไปทาง ISP ต้องลบออก', apply: (lab) => { at(lab, 'hq').rt.policies = [{ seq: 10, port: 'lan1', src: '0.0.0.0', srcMask: '0.0.0.0', dst: '0.0.0.0', dstMask: '0.0.0.0', proto: 'any', via: '203.0.113.1' }]; } },
+      ],
+    },
   ];
 
   const MAX_FAULTS = 3;

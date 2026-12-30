@@ -23,17 +23,14 @@
   const RESEND_TICKS = 100;     // TCP รอคำตอบครั้งแรกเท่านี้ก่อนส่งซ้ำ แล้วรอนานขึ้นเท่าตัวทุกครั้ง (Exponential Backoff)
   const TCP_TRIES = 5;          // จำนวนครั้งที่ส่งทั้งหมด รวมครั้งแรก
   const LOSS_LEVELS = [0, 5, 10, 25, 100]; // สายทิ้งข้อมูลกี่เปอร์เซ็นต์ (100 = สายเสีย ไม่มีอะไรผ่านได้)
-  const LOSS_SAFE = ['ARP', 'NDP', 'DHCP', 'DHCPV6', 'RIP', 'OSPF', 'BGP', 'CDP', 'LLDP', 'EAPOL']; // สายที่ยังไม่เสียสนิทไม่ทิ้งเฟรมกลุ่มนี้
-  const RIP_MAX_HOPS = 15;
-  const ROUTING_GROUP = { rip: '224.0.0.9', ospf: '224.0.0.5' };
-  const ROUTING_MAC = { rip: '01:00:5e:00:00:09', ospf: '01:00:5e:00:00:05' };
-  const DISTANCE = { connected: 0, static: 1, bgp: 20, ospf: 110, rip: 120 }; // Administrative Distance ยิ่งน้อยยิ่งน่าเชื่อถือ
+  const LOSS_SAFE = ['ARP', 'NDP', 'DHCP', 'DHCPV6', 'RIP', 'OSPF', 'EIGRP', 'BGP', 'CDP', 'LLDP', 'EAPOL']; // สายที่ยังไม่เสียสนิทไม่ทิ้งเฟรมกลุ่มนี้
+  const DISTANCE = { connected: 0, static: 1, bgp: 20, eigrp: 90, ospf: 110, rip: 120 }; // Administrative Distance ยิ่งน้อยยิ่งน่าเชื่อถือ
   const MAX_AREA = 65535;
   const MAX_AS = 65535;
   const LIST_MAX = 50;          // จำนวนรายการสูงสุดของ NAT แบบ Static, การจอง IP และเพื่อนบ้าน BGP
   const ZONE_MAX = 10;          // จำนวน Zone ของ Firewall ต่อเครื่อง
   const VPN_MAX = 10;           // จำนวนอุโมงค์ VPN ต่อเครื่อง
-  const ACL_KINDS = ['icmp', 'dns', 'dhcp', 'http', 'https', 'esp', 'ssh', 'telnet', 'snmp', 'syslog', 'ntp', 'tftp', 'radius', 'tacacs', 'smtp', 'pop3', 'ftp'];
+  const ACL_KINDS = ['icmp', 'dns', 'dhcp', 'http', 'https', 'esp', 'gre', 'ssh', 'telnet', 'snmp', 'syslog', 'ntp', 'tftp', 'radius', 'tacacs', 'smtp', 'pop3', 'ftp'];
   const MAX_QUEUE = 400;        // จำนวนเฟรมที่วิ่งพร้อมกันได้สูงสุด (กัน Broadcast Storm)
 
   /* ------------------------------------------------------------------ */
@@ -319,12 +316,12 @@
       out.standby = { group: Number(s.group), ip: ipOr(s.ip), priority: wholeIn(s.priority, 0, 255) ? Number(s.priority) : 100, preempt: s.preempt === true };
     }
     if (zoneName(saved.zone)) out.zone = zoneName(saved.zone);
-    return out;
+    return Object.assign(out, NL.Routing.ifaceExtras(saved));
   }
 
   /** ตั้งค่าเสริมให้พอร์ตเดิม โดยล้างค่าเก่าที่ไม่มีแล้วออก */
   function setExtras(target, saved) {
-    for (const key of ['area', 'passive', 'standby', 'zone']) delete target[key];
+    for (const key of ['area', 'passive', 'standby', 'zone', ...NL.Routing.EXTRA_KEYS]) delete target[key];
     return Object.assign(target, ifaceExtras(saved));
   }
 
@@ -494,7 +491,6 @@
         .filter((x) => Number(x.vlan) === validVlan(x.vlan) && !seen.has(Number(x.vlan)) && seen.add(Number(x.vlan)) && parseIp(x.ip) !== null && isValidMask(x.mask))
         .map((x) => ({ vlan: Number(x.vlan), ip: x.ip, mask: x.mask, helper: ipOr(x.helper), ...ifaceExtras(x) }))
         .sort((a, b) => a.vlan - b.vlan);
-      dev.routing = src.routing === 'rip' || src.routing === 'ospf' ? src.routing : '';
       // ส่วนที่ Router ใช้แต่ Switch ยังไม่มีหน้าตั้งค่า
       Object.assign(dev, { flows: new Map(), nat: new Map(), forwards: [], natStatic: [], natPool: { start: '', end: '', overload: false }, acl: [], aclDefault: 'permit', aclStateful: false, aclSilent: false, zones: [], zoneRules: [], vpns: [] });
     }
@@ -522,7 +518,6 @@
       dev.natStatic = natStatics(src.natStatic);
       dev.natPool = isRange(src.natPool) ? { start: src.natPool.start, end: src.natPool.end, overload: src.natPool.overload === true } : { start: '', end: '', overload: false };
       dev.bgp = bgpSettings(src.bgp);
-      dev.routing = src.routing === 'rip' || src.routing === 'ospf' ? src.routing : '';
       dev.aclStateful = Boolean(src.aclStateful);
       dev.aclSilent = Boolean(src.aclSilent);
       dev.aclDefault = src.aclDefault === 'deny' ? 'deny' : 'permit';
@@ -539,6 +534,7 @@
           dstMask: x.dstMask,
         }));
     }
+    NL.Routing.applySettings(dev, src);
   }
 
   /** ค่าตั้งเฉพาะชนิดที่ต้องบันทึกลงไฟล์ */
@@ -547,7 +543,7 @@
     const out = { ...NL.V6.exportSettings(dev), ...NL.L2.exportSettings(dev), ...NL.Mgmt.exportSettings(dev), ...NL.Apps.exportSettings(dev) };
     if (isHost(dev)) Object.assign(out, { dns: dev.dns, dhcp: dev.dhcp, dhcpServer: dev.dhcpServer });
     if (dev.type === 'note') Object.assign(out, { text: dev.text, color: dev.color, look: dev.look ? { ...dev.look } : null, ...(dev.area ? { area: { ...dev.area } } : {}) });
-    Object.assign(out, NL.Wifi.exportSettings(dev));
+    Object.assign(out, NL.Wifi.exportSettings(dev), NL.Routing.exportSettings(dev));
     if (dev.type === 'server') out.services = copy(dev.services);
     if (dev.type === 'switch') Object.assign(out, { stp: dev.stp, priority: dev.priority, vlans: copy(dev.vlans), layer3: dev.layer3, svis: copy(dev.svis), routes: copy(dev.routes), routing: dev.routing, snooping: copy(dev.snooping), inspection: copy(dev.inspection), bindings: copy(dev.bindings), arpAllow: copy(dev.arpAllow) });
     if (dev.type === 'switch' || dev.type === 'router') out.startup = dev.startup;
@@ -635,6 +631,8 @@
       this.listeners = new Set();
       this.routingVersion = 0; // เพิ่มเมื่อผลของ RIP/OSPF เปลี่ยน
       this.routingState = '';
+      this.tunnels = new Map(); // อุโมงค์ GRE: อุปกรณ์|ทางเข้าออก -> {up, why, from, peer} (routing.js)
+      this.tracks = new Map(); // ผลตรวจของ IP SLA (routing.js)
       this.standby = new Map(); // Gateway สำรอง: อุปกรณ์|ทางเข้าออก -> {role, active} คำนวณใหม่ทุกครั้งที่ผังเปลี่ยน
     }
 
@@ -690,8 +688,8 @@
         ip: src.ip || '',
         mask: src.mask || '255.255.255.0',
         gateway: src.gateway || '',
-        routes: [],          // Router และ Switch Layer 3: Static Route {dest, mask, via, distance?} ไม่มี distance = 1
-        learned: [],         // Router: เส้นทางที่ได้จาก RIP/OSPF/BGP {kind, dest, mask, via, key, metric, inter?, path?}
+        routes: [],          // Router และ Switch Layer 3: Static Route {dest, mask, via, distance?, track?} ไม่มี distance = 1
+        learned: [],         // Router: เส้นทางที่ได้จาก RIP/OSPF/EIGRP/BGP {kind, dest, mask, via, key, metric, inter?, ext?, drop?, path?}
         neighbors: [],       // Router: เพื่อนบ้านที่ใช้ RIP/OSPF เดียวกัน {key, id, ip}
         strangers: [],       // Router ที่ใช้ RIP/OSPF เดียวกันแต่เป็นเพื่อนบ้านไม่ได้ {key, id, ip, why}
         arp: new Map(),      // PC / Router: ip -> mac
@@ -716,7 +714,7 @@
       if ((type === 'router' || type === 'switch') && Array.isArray(src.routes)) {
         dev.routes = src.routes
           .filter((x) => x && parseIp(x.dest) !== null && isValidRouteMask(x.mask) && parseIp(x.via) !== null)
-          .map((x) => ({ dest: networkOf(x.dest, x.mask), mask: x.mask, via: x.via, ...(wholeIn(x.distance, 2, 254) ? { distance: Number(x.distance) } : {}) }));
+          .map((x) => ({ dest: networkOf(x.dest, x.mask), mask: x.mask, via: x.via, ...(wholeIn(x.distance, 2, 254) ? { distance: Number(x.distance) } : {}), ...(wholeIn(x.track, 1, 255) ? { track: Number(x.track) } : {}) }));
       }
       applySettings(dev, src);
       this.devices.set(dev.id, dev);
@@ -1031,6 +1029,10 @@
         passive: Boolean(x.passive),
         standby: x.standby || null,
         zone: x.zone || '',
+        igp: x.igp || '',
+        ospfPriority: x.ospfPriority === undefined ? 1 : x.ospfPriority,
+        ospfKey: x.ospfKey || '',
+        summaries: x.summaries || [],
         vip: live ? x.standby.ip : '',
         vmac: live ? standbyMac(x.standby.group) : '',
       };
@@ -1056,7 +1058,7 @@
           ...this.extrasOf(dev, 'v.' + x.vlan, x),
         }));
       }
-      return dev.ports.flatMap((p, port) => [{ ...p, vlan: 0 }, ...p.subs].map((x) => ({
+      return [...dev.ports.flatMap((p, port) => [{ ...p, vlan: 0 }, ...p.subs].map((x) => ({
         port,
         vlan: x.vlan,
         key: port + '.' + x.vlan,
@@ -1072,7 +1074,7 @@
         helper6: x.helper6 || '',
         cost: p.cost,
         ...this.extrasOf(dev, port + '.' + x.vlan, x),
-      })));
+      }))), ...this.tunnelIfaces(dev)];
     }
 
     /** พอร์ตของ Switch พาเฟรมของ VLAN นี้ได้ในตอนนี้หรือไม่ */
@@ -1086,7 +1088,7 @@
     }
 
     /**
-     * ตาราง Routing ของ Router: วงที่ต่อตรง + Static Route + ที่เรียนรู้จาก RIP/OSPF/BGP
+     * ตาราง Routing ของ Router: วงที่ต่อตรง + Static Route + ที่เรียนรู้จาก RIP/OSPF/EIGRP/BGP
      * เรียงจากเจาะจงที่สุดไปกว้างที่สุด แล้วตาม Administrative Distance
      * active = ทางนี้ใช้ได้  best = ทางที่ถูกเลือกใช้จริงของวงนั้น (ที่เหลือเป็นทางสำรอง)
      */
@@ -1099,11 +1101,11 @@
       const plain = dev.type === 'switch' && !dev.layer3; // Switch ธรรมดามีแค่ Default Gateway เหมือน PC
       (plain ? (parseIp(dev.gateway) !== null ? [{ dest: ANY_IP, mask: ANY_IP, via: dev.gateway }] : []) : dev.routes).forEach((route, routeIndex) => {
         const iface = ifaces.find((x) => x.link && sameSubnet(x.ip, route.via, x.mask)) || null;
-        table.push({ kind: 'static', ...route, routeIndex, iface, active: Boolean(iface) });
+        table.push({ kind: 'static', ...route, routeIndex, iface, active: Boolean(iface) && (!route.track || this.trackOf(dev, route).up) });
       });
       for (const route of plain ? [] : dev.learned) {
         const iface = ifaces.find((x) => x.key === route.key) || null;
-        table.push({ ...route, iface, active: Boolean(iface && iface.link) });
+        table.push({ ...route, iface, active: route.drop || Boolean(iface && iface.link) }); // drop = ทิ้งแพ็กเก็ตไปวงย่อยที่ไม่มีจริงของวงที่รวมไว้
       }
       for (const route of table) route.distance = route.distance || DISTANCE[route.kind];
       table.sort((a, b) => prefixLength(b.mask) - prefixLength(a.mask) || a.distance - b.distance);
@@ -1124,7 +1126,7 @@
         return dev.gateway ? { port: 0, nextHop: dev.gateway } : null;
       }
       const hit = this.routingTable(dev).find((x) => x.active && sameSubnet(x.dest, dstIp, x.mask));
-      return hit ? { port: hit.iface.port, iface: hit.iface, nextHop: hit.via || dstIp } : null;
+      return hit && !hit.drop ? { port: hit.iface.port, iface: hit.iface, nextHop: hit.via || dstIp } : null;
     }
 
     /* ---------- VPN ระหว่างสาขา (หลักการของ IPsec แบบ Tunnel) ---------- */
@@ -1155,9 +1157,14 @@
       return { up: true, why: '', id: other.id, from };
     }
 
-    /* ---------- RIP / OSPF ---------- */
+    /* ---------- เพื่อนบ้านในวงเดียวกัน และ OSPFv3 (ส่วนของ IPv4 อยู่ใน routing.js) ---------- */
     /** ทางเข้าออกของ Router อื่นที่อยู่ใน Broadcast Domain เดียวกัน (เดินผ่าน Hub, Switch, AP ตามกติกา VLAN และ STP) */
-    routersOnSegment(dev, iface, any, ra) { // ra = นับเฉพาะทางที่ Router Advertisement เดินมาถึงได้
+    routersOnSegment(dev, iface, any, ra, hosts) { // ra = นับเฉพาะทางที่ Router Advertisement เดินมาถึงได้  hosts = นับเครื่องผู้ใช้ด้วย และไม่ผ่านสายที่เสีย
+      if (iface.tunnel) {
+        const { peer } = this.tunnels.get(dev.id + '|' + iface.key) || {};
+        const far = peer && this.devices.get(peer.id);
+        return far ? [{ dev: far, iface: this.ifaces(far).find((x) => x.key === peer.key) }] : [];
+      }
       const found = [];
       const seen = new Set();
       const spread = (at, vlan, except) => at.ports.forEach((p, index) => {
@@ -1169,11 +1176,13 @@
         const from = queue.shift();
         const peer = this.peer(from.dev.id, from.port);
         if (!peer || !this.isUp(peer.dev.ports[peer.port])) continue;
+        if (hosts && this.links.get(from.dev.ports[from.port].link).loss === 100) continue;
         const key = peer.dev.id + '|' + peer.port + '|' + from.tag;
         if (seen.has(key)) continue;
         seen.add(key);
         const at = peer.dev;
         const others = () => at.ports.map((p, index) => ({ p, index })).filter((x) => x.p.link && x.index !== peer.port);
+        if (hosts && at !== dev && hasOneIp(at) && at.ip) found.push({ dev: at, iface: { ip: at.ip } });
         if (at.type === 'router') {
           const hit = this.ifaces(at).find((x) => x.port === peer.port && x.vlan === from.tag);
           if (hit && (any || hit.ip) && at !== dev) found.push({ dev: at, iface: hit });
@@ -1191,41 +1200,9 @@
       return found;
     }
 
-    /** เหตุผลที่ทางเข้าออกสองฝั่งเป็นเพื่อนบ้านกันไม่ได้ หรือ '' ถ้าเป็นได้ */
-    neighborIssue(dev, mine, other) {
-      if (!sameSubnet(mine.ip, other.ip, mine.mask)) return 'อยู่คนละวง';
-      if (mine.mask !== other.mask) return 'Subnet Mask ไม่ตรงกัน';
-      if (dev.routing === 'ospf' && mine.area !== other.area) return `อยู่คนละ Area (ฝั่งนี้ ${mine.area} อีกฝั่ง ${other.area})`;
-      if (mine.passive || other.passive) return `${mine.passive ? 'พอร์ตฝั่งนี้' : 'พอร์ตอีกฝั่ง'}เป็น Passive`;
-      return '';
-    }
-
     /**
-     * คำนวณผลหลังทุก Router แลกเส้นทางกันเสร็จแล้ว (RIP นับ Router ที่ผ่าน, OSPF รวม Cost)
-     * OSPF หลาย Area: เส้นทางใน Area เดียวกันก่อนเสมอ ส่วนข้าม Area ต้องผ่าน Router ที่ต่อกับ Area 0 (ABR)
-     */
-    computeRouting() {
-      const routers = [...this.devices.values()].filter((d) => d.type === 'router' || d.type === 'switch');
-      for (const dev of routers) Object.assign(dev, { bgpPeers: [], bgpTable: [] });
-      this.solveRoutes(routers, {
-        protocol: (dev) => dev.routing,
-        address: (x) => x.ip,
-        hop: (x) => x.ip,
-        network: (x) => ({ dest: networkOf(x.ip, x.mask), mask: x.mask }),
-        rank: (ip) => parseIp(ip) || 0,
-        issue: (dev, mine, other) => this.neighborIssue(dev, mine, other),
-        out: { learned: 'learned', neighbors: 'neighbors', strangers: 'strangers', border: 'border' },
-      });
-      this.solveRoutes(routers, this.family6());
-      this.computeBgp(routers.filter((d) => d.bgp && d.bgp.as));
-      const now = JSON.stringify(routers.filter((d) => d.routing || d.routing6 || d.bgpPeers.length).map((d) => [d.id, d.learned, d.neighbors, d.bgpPeers, d.bgpTable, d.learned6, d.neighbors6]));
-      if (now !== this.routingState) this.routingVersion++;
-      this.routingState = now;
-    }
-
-    /**
-     * แลกเส้นทางของที่อยู่ตระกูลเดียว (IPv4 หรือ IPv6) แล้วเก็บผลไว้ที่ dev[out.…]
-     * protocol(dev) = 'rip' | 'ospf' | '', hop(iface) = Next Hop ที่เพื่อนบ้านใช้, network(iface) = วงที่ประกาศ
+     * แลกเส้นทางด้วย OSPF ของที่อยู่ตระกูลเดียว แล้วเก็บผลไว้ที่ dev[out.…]  ตอนนี้ใช้กับ IPv6 (กติกาอยู่ที่ family6() ใน ipv6.js)
+     * protocol(dev) = 'ospf' | '', hop(iface) = Next Hop ที่เพื่อนบ้านใช้, network(iface) = วงที่ประกาศ
      */
     solveRoutes(routers, { protocol, address, hop, network, rank, issue, out }) {
       const active = new Map();
@@ -1246,7 +1223,7 @@
               dev[out.strangers].push({ ...spot, why });
               continue;
             }
-            near.push({ id: other.dev.id, via: hop(other.iface), key: iface.key, area: iface.area, cost: protocol(dev) === 'rip' ? 1 : iface.cost });
+            near.push({ id: other.dev.id, via: hop(other.iface), key: iface.key, area: iface.area, cost: iface.cost });
             dev[out.neighbors].push(spot);
           }
         }
@@ -1254,7 +1231,7 @@
       }
       // ค่าเท่ากันให้เลือก Next Hop ที่ IP น้อยกว่า ผลจึงเหมือนเดิมทุกครั้ง
       const better = (a, b) => !b || compareKeys([a.metric, rank(a.via)], [b.metric, rank(b.via)]) < 0;
-      /** ทางที่ดีที่สุดจาก id ไปหา Router ทุกตัว  area = null คือไม่แบ่ง Area (RIP) */
+      /** ทางที่ดีที่สุดจาก id ไปหา Router ทุกตัว ใน Area */
       const pathsFrom = (id, area) => {
         const best = new Map([[id, { metric: 0, via: '', key: '' }]]);
         const done = new Set();
@@ -1265,9 +1242,8 @@
           done.add(at);
           const path = best.get(at);
           for (const edge of edges.get(at)) {
-            if (area !== null && edge.area !== area) continue;
+            if (edge.area !== area) continue;
             const next = { metric: path.metric + edge.cost, via: at === id ? edge.via : path.via, key: at === id ? edge.key : path.key };
-            if (area === null && next.metric > RIP_MAX_HOPS) continue;
             if (!done.has(edge.id) && better(next, best.get(edge.id))) best.set(edge.id, next);
           }
         }
@@ -1278,21 +1254,19 @@
       };
       const maps = new Map(); // id -> {own, paths, intra, inter}  ทุกเส้นทางมี area ที่ได้มา
       for (const [id, ifaces] of active) {
-        const rip = protocol(this.devices.get(id)) === 'rip';
-        const kind = rip ? 'rip' : 'ospf';
         const own = new Map();
         for (const x of ifaces) {
-          const route = { ...network(x), metric: rip ? 0 : x.cost, area: x.area };
+          const route = { ...network(x), metric: x.cost, area: x.area };
           own.set(nameOf(route), route);
         }
-        const paths = new Map((rip ? [null] : [...new Set(ifaces.map((x) => x.area))].sort((a, b) => a - b)).map((area) => [area, pathsFrom(id, area)]));
+        const paths = new Map([...new Set(ifaces.map((x) => x.area))].sort((a, b) => a - b).map((area) => [area, pathsFrom(id, area)]));
         const intra = new Map();
         for (const [area, best] of paths) {
           for (const [other, path] of best) {
             if (other === id) continue;
             for (const x of active.get(other)) {
-              if (area !== null && x.area !== area) continue;
-              const route = { kind, ...network(x), via: path.via, key: path.key, metric: path.metric + (rip ? 0 : x.cost), area };
+              if (x.area !== area) continue;
+              const route = { kind: 'ospf', ...network(x), via: path.via, key: path.key, metric: path.metric + x.cost, area };
               if (!own.has(nameOf(route))) offer(intra, route);
             }
           }
@@ -1313,7 +1287,7 @@
       const inside = (map) => [...map.own.values(), ...map.intra.values()];
       for (const [id, map] of maps) if (map.paths.has(0)) cross(id, 0, inside);
       for (const [id, map] of maps) {
-        if (map.paths.has(0) || map.paths.has(null)) continue;
+        if (map.paths.has(0)) continue;
         for (const area of map.paths.keys()) cross(id, area, (border) => [...inside(border), ...border.inter.values()]);
       }
       for (const [id, map] of maps) {
@@ -1349,7 +1323,10 @@
       for (const dev of speakers) {
         dev.bgpPeers = dev.bgp.peers.map((peer) => this.bgpPeer(dev, peer));
         const known = new Set(this.routingTable(dev).filter((x) => x.active).map((x) => x.dest + '/' + x.mask));
-        origins.set(dev.id, dev.bgp.networks.filter((x) => known.has(x.dest + '/' + x.mask)).map((x) => ({ ...x, via: '', key: '', path: [] })));
+        const own = dev.bgp.networks.filter((x) => known.has(x.dest + '/' + x.mask)).map((x) => ({ ...x, via: '', key: '', path: [] }));
+        const named = new Set(own.map((x) => x.dest + '/' + x.mask));
+        const brought = (dev.exports.bgp || []).filter((x) => !named.has(x.dest + '/' + x.mask)).map(({ metric, ...x }) => ({ ...x, via: '', key: '', path: [] })); // จาก Redistribution
+        origins.set(dev.id, [...own, ...brought]);
         tables.set(dev.id, new Map(origins.get(dev.id).map((x) => [x.dest + '/' + x.mask, x])));
       }
       for (let round = 0; round < speakers.length; round++) {
@@ -1361,8 +1338,8 @@
             for (const [name, x] of tables.get(peer.id)) {
               const path = [peer.as, ...x.path];
               const old = table.get(name);
-              if (path.includes(dev.bgp.as)) continue;
-              if (!old || compareKeys([path.length, parseIp(peer.ip)], [old.path.length, parseIp(old.via || ANY_IP)]) < 0) table.set(name, { dest: x.dest, mask: x.mask, via: peer.ip, key: peer.key, path });
+              if (path.includes(dev.bgp.as) || this.looped(dev.id, x)) continue;
+              if (!old || compareKeys([path.length, parseIp(peer.ip)], [old.path.length, parseIp(old.via || ANY_IP)]) < 0) table.set(name, { dest: x.dest, mask: x.mask, via: peer.ip, key: peer.key, path, ...(x.trail ? { trail: x.trail } : {}) });
             }
           }
           next.set(dev.id, table);
@@ -1636,6 +1613,7 @@
     }
     if (f.kind === 'NDP' || f.kind === 'ICMPV6' || f.kind === 'DHCPV6') return NL.V6.describe(f);
     if (f.kind === 'ESP') return `ESP ข้อมูลเข้ารหัสในอุโมงค์ VPN ${f.ip.src} → ${f.ip.dst}`;
+    if (f.kind === 'GRE') return `GRE อุโมงค์ ${f.ip.src} → ${f.ip.dst} ข้างในคือ ${describePacket(f.gre.inner)}`;
     if (f.kind === 'TLS') {
       if (f.tls.op === 'client-hello') return `TLS Client Hello ขอคุยกับ ${f.tls.name}`;
       if (f.tls.op === 'server-hello') return `TLS Server Hello ใบรับรองของ ${f.tls.cert || '(ไม่มีชื่อ)'}`;
@@ -1646,11 +1624,12 @@
       return `TCP ${f.tcp.flags} ${f.ip.src}:${from} → ${f.ip.dst}:${to}`;
     }
     if (f.kind === 'RIP') return `RIP ${f.ip.src} ประกาศเส้นทาง ${f.routing.routes.length} วง`;
+    if (f.kind === 'EIGRP') return f.routing.op === 'hello' ? `EIGRP Hello AS ${f.routing.as} จาก ${f.ip.src}` : `EIGRP Update AS ${f.routing.as} จาก ${f.ip.src} (${f.routing.routes.length} วง)`;
     if (f.kind === 'OSPF') {
       const area = f.routing.area ? ` Area ${f.routing.area}` : '';
       const name = isV6(f) ? 'OSPFv3' : 'OSPF';
       if (f.routing.op === 'hello') return `${name} Hello${area} จาก ${f.ip.src}`;
-      return `${name} ${f.routing.op === 'summary' ? 'Summary LSA' : 'LSA'}${area} ของ ${f.routing.origin} (${f.routing.routes.length} วง)`;
+      return `${name} ${{ summary: 'Summary LSA', external: 'External LSA' }[f.routing.op] || 'LSA'}${area} ของ ${f.routing.origin} (${f.routing.routes.length} วง)`;
     }
     if (f.kind === 'CDP' || f.kind === 'LLDP') return NL.L2.describe(f);
     if (f.kind === 'EAPOL') return NL.Wifi.describe(f);
@@ -1677,7 +1656,7 @@
   /** รหัสการสนทนาที่ ACL ใช้จำ (รวม DHCP ซึ่งไม่ผ่าน NAT) */
   function conversationId(f) {
     if (f.kind === 'DHCPV6') return f.dhcp6.xid;
-    if (f.kind === 'ESP') return 'esp ' + [f.ip.src, f.ip.dst].sort().join(' '); // ทั้งสองทิศเป็นอุโมงค์เดียวกัน
+    if (f.kind === 'ESP' || f.kind === 'GRE') return f.kind.toLowerCase() + ' ' + [f.ip.src, f.ip.dst].sort().join(' '); // ทั้งสองทิศเป็นอุโมงค์เดียวกัน
     return f.kind === 'DHCP' ? f.dhcp.xid : flowId(f);
   }
 
@@ -1697,7 +1676,7 @@
 
   /** ตัดส่วนหัวชั้น 2 ออก เหลือแพ็กเก็ตที่ Router แก้และส่งต่อได้ */
   function packetOf(f) {
-    return JSON.parse(JSON.stringify({ kind: f.kind, ip: f.ip, icmp: f.icmp, dns: f.dns, dhcp: f.dhcp, tcp: f.tcp, tls: f.tls, http: f.http, dhcp6: f.dhcp6, esp: f.esp, mg: f.mg, ssh: f.ssh, telnet: f.telnet, app: f.app }));
+    return JSON.parse(JSON.stringify({ kind: f.kind, ip: f.ip, icmp: f.icmp, dns: f.dns, dhcp: f.dhcp, tcp: f.tcp, tls: f.tls, http: f.http, dhcp6: f.dhcp6, esp: f.esp, gre: f.gre, mg: f.mg, ssh: f.ssh, telnet: f.telnet, app: f.app }));
   }
 
   /** แพ็กเก็ตนี้ใช้ที่อยู่ IPv6 หรือไม่ */
@@ -2064,7 +2043,7 @@
     sviWants(dev, svi, frame) {
       if (frame.kind === 'ARP') return frame.arp.targetIp === svi.ip || frame.arp.targetIp === svi.vip;
       if (frame.kind === 'DHCP') return Boolean(dev.layer3 && svi.helper && !frame.dhcp.giaddr && ['discover', 'request'].includes(frame.dhcp.op));
-      return Boolean(frame.routing && dev.layer3 && !isV6(frame) && dev.routing === frame.kind.toLowerCase());
+      return Boolean(frame.routing && dev.layer3 && !isV6(frame) && NL.Routing.protocolOf(dev, svi) === frame.kind.toLowerCase());
     }
 
     /** DHCP Snooping และ ARP Inspection: คืนเหตุผลที่ทิ้งเฟรม หรือ '' ถ้าผ่าน */
@@ -2776,7 +2755,8 @@
         this.sendPacket(dev, null, packet);
         return { action: 'forward', note: [...notes, `เข้ารหัสทั้งแพ็กเก็ตแล้วห่อด้วยหัวใหม่ ${state.from} → ${vpn.peer} คนระหว่างทางจึงอ่านไม่ได้ (VPN ข้อ ${vpn.seq})`].join(' • ') };
       }
-      const route = this.net.routeTo(dev, packet.ip.dst);
+      const policy = this.net.policyRoute(dev, port, packet, this.aclKind(packet));
+      const route = policy || this.net.routeTo(dev, packet.ip.dst);
       if (!route) {
         this.sendIcmpError(dev, frame, 'net-unreachable', port.ip);
         return { action: 'drop', note: `ไม่มีเส้นทางไป ${packet.ip.dst} ในตาราง Routing จึงแจ้ง Network Unreachable กลับไปหาต้นทาง` };
@@ -2786,6 +2766,8 @@
       if (!zone.permit) return { action: 'drop', note: `Firewall: ${zone.why}` };
       if (zone.why) notes.push(`Firewall: ${zone.why}`);
       const hop = route.nextHop === packet.ip.dst ? 'วงนี้ต่อตรงกับ Router' : `Next Hop คือ ${route.nextHop}`;
+      if (policy) notes.push(`Policy Routing ลำดับ ${policy.rule.seq} กำหนดทางให้ ไม่ใช้ตาราง Routing`);
+      if (out.tunnel) notes.push(`ห่อด้วยหัว GRE แล้วส่งผ่านอุโมงค์ ${out.name}`);
       notes.push(`เลือกออกพอร์ต ${out.name} (${hop})`, `TTL ${packet.ip.ttl} → ${packet.ip.ttl - 1}`);
       packet.ip.ttl--;
       if (port.nat === 'inside' && out.nat === 'outside' && id) {
@@ -2805,7 +2787,7 @@
         packet.ip.src = outside;
       }
       if (!isReply(frame)) this.remember(dev.flows, conversationId(frame), out.key);
-      notes.push(
+      if (!out.tunnel) notes.push(
         dev.arp.has(route.nextHop)
           ? 'เปลี่ยน MAC ต้นทางและปลายทางแล้วส่งต่อ'
           : `ยังไม่รู้ MAC ของ ${route.nextHop} จึงพักแพ็กเก็ตไว้และถาม ARP ก่อน`
@@ -2820,7 +2802,7 @@
      */
     checkZone(dev, from, to, frame) {
       if (!dev.zones.length || from.zone === to.zone) return { permit: true, why: '' };
-      const known = (isReply(frame) || frame.kind === 'ESP') && dev.flows.get(conversationId(frame)) === from.key;
+      const known = (isReply(frame) || frame.kind === 'ESP' || frame.kind === 'GRE') && dev.flows.get(conversationId(frame)) === from.key;
       const lost = [from, to].find((x) => !x.zone);
       if (lost) return { permit: false, why: `พอร์ต ${lost.name} ยังไม่อยู่ใน Zone ใด จึงคุยกับพอร์ตที่มี Zone ไม่ได้` };
       if (known) return { permit: true, why: `เป็นคำตอบของการสนทนาที่ ${to.zone} เริ่มไว้` };
@@ -2898,38 +2880,7 @@
       this.standbySeen = now;
     }
 
-    /* ---------- เฟรมประกาศเส้นทางของ RIP / OSPF / BGP ---------- */
-    /** ส่งประกาศเมื่อเส้นทางเปลี่ยน  ผลในตารางคำนวณไว้แล้วที่ computeRouting() เฟรมนี้มีไว้ให้เห็นว่าแลกอะไรกัน */
-    announceRoutes() {
-      if (this.announced === this.net.routingVersion) return;
-      this.announced = this.net.routingVersion;
-      this.seenLsa.clear();
-      for (const dev of this.net.devices.values()) {
-        if (!isRouter(dev)) continue;
-        this.announceBgp(dev);
-        this.announceRoutes6(dev);
-        if (!dev.routing || !dev.neighbors.length) continue;
-        const table = this.net.routingTable(dev).filter((x) => x.active && (x.kind === 'connected' || x.kind === dev.routing));
-        const facing = this.net.ifaces(dev).filter((x) => dev.neighbors.some((n) => n.key === x.key));
-        for (const iface of facing) {
-          if (dev.routing === 'rip') {
-            // Split Horizon: ไม่ประกาศเส้นทางกลับไปทางที่เรียนรู้มา
-            const routes = table.filter((x) => x.iface.key !== iface.key).map((x) => ({ dest: x.dest, mask: x.mask, metric: (x.metric || 0) + 1 }));
-            this.sendRouting(dev, iface, { op: 'update', routes });
-            continue;
-          }
-          const own = table.filter((x) => x.kind === 'connected' && x.iface.area === iface.area).map((x) => ({ dest: x.dest, mask: x.mask, metric: x.iface.cost }));
-          const lsa = { op: 'lsa', origin: dev.name, originId: dev.id, version: this.announced, area: iface.area };
-          this.sendRouting(dev, iface, { op: 'hello', routes: [], area: iface.area });
-          this.sendRouting(dev, iface, { ...lsa, routes: own }, 2);
-          if (!dev.border) continue;
-          // ABR สรุปวงของ Area อื่นให้ โดยวงที่ได้จาก Area 0 จะไม่ส่งกลับเข้า Area 0
-          const others = table.filter((x) => (x.kind === 'connected' ? x.iface.area !== iface.area : x.iface.area !== iface.area && !(iface.area === 0 && x.inter)));
-          this.sendRouting(dev, iface, { ...lsa, op: 'summary', routes: others.map((x) => ({ dest: x.dest, mask: x.mask, metric: x.kind === 'connected' ? x.iface.cost : x.metric })) }, 3);
-        }
-      }
-    }
-
+    /* ---------- เฟรมประกาศเส้นทางของ BGP (RIP, OSPF และ EIGRP อยู่ใน routing.js) ---------- */
     /** ส่งตารางให้เพื่อนบ้าน BGP แต่ละราย พร้อมรายชื่อ AS ที่ต้องผ่าน (ของจริงส่งผ่าน TCP พอร์ต 179) */
     announceBgp(dev) {
       for (const peer of dev.bgpPeers || []) {
@@ -2944,43 +2895,6 @@
       }
     }
 
-    sendRouting(dev, iface, routing, delay) {
-      this.transmit(dev, iface.port, {
-        kind: dev.routing.toUpperCase(),
-        vlan: iface.vlan || undefined,
-        src: iface.mac,
-        dst: ROUTING_MAC[dev.routing],
-        hops: 0,
-        ip: { src: iface.ip, dst: ROUTING_GROUP[dev.routing], ttl: 1 },
-        routing,
-      }, delay);
-    }
-
-    routingReceive(dev, port, frame) {
-      if (frame.kind === 'BGP') {
-        const from = (dev.bgpPeers || []).find((x) => x.up && x.ip === frame.ip.src);
-        if (!from) return { action: 'drop', note: `${frame.ip.src} ไม่ใช่เพื่อนบ้าน BGP ที่เชื่อมต่อสำเร็จ` };
-        const looped = frame.routing.routes.filter((x) => x.path.includes(dev.bgp.as)).length;
-        const chosen = dev.learned.filter((x) => x.kind === 'bgp' && x.via === from.ip).length;
-        return { action: 'accept', note: `ได้เส้นทาง ${frame.routing.routes.length} วงจาก AS ${from.as} ใช้เป็นทางที่ดีที่สุด ${chosen} วง${looped ? ` ทิ้ง ${looped} วงที่ผ่าน AS ของตัวเองแล้วเพื่อกันวน` : ''}` };
-      }
-      if (dev.routing !== frame.kind.toLowerCase()) return { action: 'drop', note: `Router นี้ไม่ได้เปิด ${frame.kind} จึงไม่สนใจ` };
-      const peer = dev.neighbors.find((x) => x.key === port.key && x.ip === frame.ip.src);
-      if (!peer) return { action: 'drop', note: `${frame.ip.src} ไม่ได้อยู่วงเดียวกับพอร์ต ${port.name} (ตรวจ IP และ Subnet Mask) จึงไม่นับเป็นเพื่อนบ้าน` };
-      const { op, routes, origin, originId, version, area } = frame.routing;
-      if (op === 'hello') return { action: 'accept', note: `รู้จัก ${frame.ip.src} เป็นเพื่อนบ้านทางพอร์ต ${port.name}` };
-      if (op === 'update') {
-        const used = dev.learned.filter((x) => x.via === frame.ip.src).length;
-        return { action: 'accept', note: `ได้เส้นทาง ${routes.length} วงจาก ${frame.ip.src} ใช้เป็นทางที่ดีที่สุด ${used} วง` };
-      }
-      const key = [dev.id, originId, version, area, op].join('|');
-      if (originId === dev.id || this.seenLsa.has(key)) return { action: 'drop', note: `มีข้อมูลของ ${origin} ชุดนี้แล้ว จึงไม่ส่งต่อซ้ำ` };
-      this.seenLsa.add(key);
-      const others = this.net.ifaces(dev).filter((x) => x.key !== port.key && x.area === area && dev.neighbors.some((n) => n.key === x.key));
-      for (const iface of others) this.sendRouting(dev, iface, frame.routing);
-      return { action: 'accept', note: `${op === 'summary' ? `จดวงของ Area อื่นที่ ${origin} สรุปมาให้` : `จดวงที่ต่อกับ ${origin} ลงแผนที่เครือข่าย`}${others.length ? ` แล้วส่งต่อให้เพื่อนบ้านอีก ${others.length} ทาง` : ''}` };
-    }
-
     /** จำลงตารางแบบจำกัดขนาด (ลบรายการเก่าสุดเมื่อเต็ม) */
     remember(map, key, value) {
       map.set(key, value);
@@ -2988,6 +2902,7 @@
     }
 
     routerOwnPacket(dev, frame) {
+      if (frame.kind === 'GRE') return this.leaveGre(dev, frame);
       if (frame.kind === 'ESP') return this.leaveTunnel(dev, frame);
       if (frame.kind === 'DHCP' && frame.dhcp.giaddr) {
         // คำตอบจาก DHCP Server กลับมาถึง Relay: ส่งต่อให้เครื่องลูกในวงนั้น
@@ -3037,7 +2952,7 @@
     /** ตรวจกฎ ACL จากบนลงล่าง กฎแรกที่ตรงเป็นผู้ตัดสิน */
     checkAcl(dev, iface, frame) {
       const reply = isReply(frame);
-      if (dev.aclStateful && (reply || frame.kind === 'ESP') && dev.flows.get(conversationId(frame)) === iface.key) return { permit: true, known: true };
+      if (dev.aclStateful && (reply || frame.kind === 'ESP' || frame.kind === 'GRE') && dev.flows.get(conversationId(frame)) === iface.key) return { permit: true, known: true };
       const index = dev.acl.findIndex((rule) => (rule.port < 0 || (rule.port === iface.port && rule.vlan === iface.vlan))
         && (rule.proto === 'any' || rule.proto === this.aclKind(frame))
         && sameSubnet(rule.src, frame.ip.src, rule.srcMask)
@@ -3067,6 +2982,7 @@
 
     /* ---------- งานร่วมของ PC และ Router: ARP + ส่งแพ็กเก็ต ---------- */
     async resolveArp(dev, ip, portIdx, iface) {
+      if (iface && iface.tunnel) return iface.mac; // อุโมงค์หา MAC ของทางจริงตอนห่อแพ็กเก็ต (sendPacket)
       if (dev.arp.has(ip)) return dev.arp.get(ip);
       const { mac } = iface || dev.ports[portIdx];
       const request = {
@@ -3095,13 +3011,22 @@
     /** ใส่ MAC ของ Next Hop แล้วส่งแพ็กเก็ตออกไป  เรียก onFail เมื่อหา MAC ไม่เจอ */
     async sendPacket(dev, route, packet, onFail, delay) {
       const gen = this.generation;
-      const vpn = packet.kind !== 'ESP' && this.net.vpnFor(dev, packet.ip);
-      if (vpn) {
-        // ทุกอย่างที่ตรงกับวงของ VPN ต้องเข้าอุโมงค์ รวมถึงที่ Router ส่งเอง เช่น คำตอบ Ping
-        const state = this.net.vpnState(dev, vpn);
-        if (!state.up) return;
-        packet = { kind: 'ESP', ip: { src: state.from, dst: vpn.peer, ttl: DEFAULT_TTL }, esp: { sealed: { kind: 'ICMP', ...packet } } };
-        route = this.net.routeTo(dev, vpn.peer);
+      for (let layer = 0; layer < 3; layer++) { // ห่อซ้อนกันได้ เช่น GRE ที่เข้ารหัสด้วย VPN อีกชั้น
+        const vpn = packet.kind !== 'ESP' && this.net.vpnFor(dev, packet.ip);
+        if (vpn) {
+          // ทุกอย่างที่ตรงกับวงของ VPN ต้องเข้าอุโมงค์ รวมถึงที่ Router ส่งเอง เช่น คำตอบ Ping
+          const state = this.net.vpnState(dev, vpn);
+          if (!state.up) return;
+          packet = { kind: 'ESP', ip: { src: state.from, dst: vpn.peer, ttl: DEFAULT_TTL }, esp: { sealed: { kind: 'ICMP', ...packet } } };
+          route = this.net.routeTo(dev, vpn.peer);
+        } else if (route.iface && route.iface.tunnel) {
+          const outer = this.wrapGre(dev, route.iface, packet);
+          if (!outer) {
+            if (onFail) onFail();
+            return;
+          }
+          ({ packet, route } = outer);
+        } else break;
         this.remember(dev.flows, conversationId(packet), route.iface.key);
       }
       const mac = await this.resolveArp(dev, route.nextHop, route.port, route.iface);
@@ -3140,15 +3065,18 @@
         PING_TICKS
       );
       if (route.iface) this.remember(dev.flows, pingId, route.iface.key); // ACL ต้องรู้ว่า Router เป็นผู้เริ่มถามเอง
-      this.transmit(dev, route.port, {
-        kind: 'ICMP',
-        vlan: (route.iface && route.iface.vlan) || undefined,
-        src: (route.iface || dev.ports[route.port]).mac,
-        dst: mac,
-        hops: 0,
-        ip: { src: source, dst: targetIp, ttl: ttl || DEFAULT_TTL },
-        icmp: { type: 'echo-request', seq, pingId },
-      }, 1);
+      const packet = { ip: { src: source, dst: targetIp, ttl: ttl || DEFAULT_TTL }, icmp: { type: 'echo-request', seq, pingId } };
+      if (route.iface && route.iface.tunnel) this.sendPacket(dev, route, packet, null, 1);
+      else {
+        this.transmit(dev, route.port, {
+          kind: 'ICMP',
+          vlan: (route.iface && route.iface.vlan) || undefined,
+          src: (route.iface || dev.ports[route.port]).mac,
+          dst: mac,
+          hops: 0,
+          ...packet,
+        }, 1);
+      }
       const reply = await waiting;
       if (gen !== this.generation) return cancelled;
       if (!reply) return { ok: false, text: 'Request timed out.' };

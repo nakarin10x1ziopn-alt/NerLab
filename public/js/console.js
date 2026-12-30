@@ -65,6 +65,7 @@
 
   /** ช่องที่เก็บค่าเสริมของทางเข้าออก ใช้ได้ทั้ง Router และ VLAN ของ Switch Layer 3 */
   function anySlot(dev, name) {
+    if (/^tunnel/.test(String(name || ''))) return NL.Routing.tunnelSlot(dev, name) || fail(`ยังไม่มี ${name} สร้างด้วย set tunnel <เลข>`);
     if (dev.type !== 'switch') return slotOf(dev, name);
     const vlan = sviVlan(name);
     return dev.svis.find((x) => x.vlan === vlan) || fail(`vlan${vlan} ยังไม่ได้ตั้ง IP`);
@@ -109,6 +110,10 @@
 
   function setAddress(ctx, name, value) {
     const { net, dev } = ctx;
+    if (/^tunnel/.test(name || '')) {
+      anySlot(dev, name);
+      return advanced('tunnel', false)(ctx, [name.slice(6), 'ip', value]);
+    }
     const at = ifaceOf(dev, name);
     const port = dev.ports[at.port];
     const label = port.name + (at.vlan ? '.' + at.vlan : '');
@@ -136,7 +141,7 @@
       if (clash) fail(`อยู่วงเดียวกับ ${clash.name} แต่ละทางเข้าออกต้องอยู่คนละวง`);
       if (!at.vlan) Object.assign(port, { ip, mask });
       else {
-        const old = port.subs.find((x) => x.vlan === at.vlan) || { vlan: at.vlan, helper: '', nat: '' };
+        const old = port.subs.find((x) => x.vlan === at.vlan) || { vlan: at.vlan, ip, mask, helper: '', nat: '' };
         port.subs = [...port.subs.filter((x) => x.vlan !== at.vlan), { ...old, ip, mask }].sort((a, b) => a.vlan - b.vlan);
       }
     }
@@ -163,18 +168,22 @@
     if (wrong) fail(wrong);
     const clash = others.find((x) => NL.subnetsOverlap(x.ip, x.mask, ip, mask));
     if (clash) fail(`อยู่วงเดียวกับ vlan${clash.vlan} แต่ละ VLAN ต้องอยู่คนละวง`);
-    const old = dev.svis.find((x) => x.vlan === vlan) || { vlan, helper: '' };
+    const old = dev.svis.find((x) => x.vlan === vlan) || { vlan, ip, mask, helper: '' };
     dev.svis = [...others, { ...old, ip, mask }].sort((a, b) => a.vlan - b.vlan);
     saveAddress(ctx);
     const owner = net.ownerOfIp(ip, dev.id);
     return `ตั้ง vlan${vlan} เป็น ${ip}/${bits} แล้ว${owner ? ` แต่ IP นี้ซ้ำกับ ${owner.name}` : ''}${dev.layer3 ? '' : ' ใช้ดูแลเครื่องนี้ได้แล้ว ส่วนการส่งต่อข้าม VLAN จะใช้งานได้เมื่อ set layer3 on'}`;
   }
 
-  function addRoute({ net, dev }, dest, via, word, value) {
+  function addRoute({ net, dev }, dest, via, ...options) {
+    const at = options.indexOf('track');
+    const track = at < 0 ? 0 : wholeNumber(options[at + 1], 1, 255, 'เลข IP SLA');
+    if (at >= 0) options.splice(at, 2);
+    const [word, value] = options;
     const { six, ip, bits } = splitPrefix(dest);
     if (six && dev.type === 'switch') fail('Switch Layer 3 ยังใช้ IPv6 ไม่ได้');
-    if (word !== undefined && (word !== 'distance' || value === undefined)) fail('วิธีใช้: add route <วง>/<prefix> via <ip ของ Router ถัดไป> [distance <1-254>]');
-    if (six && word) fail('distance ใช้ได้กับ IPv4 เท่านั้น');
+    if (word !== undefined && (word !== 'distance' || value === undefined)) fail('วิธีใช้: add route <วง>/<prefix> via <ip ของ Router ถัดไป> [distance <1-254>] [track <เลข IP SLA>]');
+    if (six && (word || track)) fail('distance และ track ใช้ได้กับ IPv4 เท่านั้น');
     if (isSix(via) !== six) fail('วงปลายทางและ Next Hop ต้องเป็น IPv4 หรือ IPv6 เหมือนกัน');
     if (six) {
       const next = NL.V6.normal(via) || fail('Next Hop ไม่ถูกต้อง');
@@ -191,11 +200,11 @@
     if (net.ipsOf(dev).includes(next)) fail('Next Hop ต้องเป็นของ Router ตัวถัดไป ไม่ใช่ของตัวเอง');
     if (!net.ifaces(dev).some((x) => x.ip && NL.sameSubnet(x.ip, next, x.mask))) fail('Next Hop ต้องอยู่วงเดียวกับพอร์ตใดพอร์ตหนึ่งของ Router นี้');
     const distance = word ? wholeNumber(value, 1, 254, 'Distance') : 1;
-    const route = { dest: NL.networkOf(ip, mask), mask, via: next, ...(distance > 1 ? { distance } : {}) };
+    const route = { dest: NL.networkOf(ip, mask), mask, via: next, ...(distance > 1 ? { distance } : {}), ...(track ? { track } : {}) };
     const twin = dev.routes.find((x) => x.dest === route.dest && x.mask === mask && (x.via === next || (x.distance || 1) === distance));
     if (twin) fail(twin.via === next ? 'มีเส้นทางไปวงนี้อยู่แล้ว ลบของเดิมก่อนด้วย remove route' : `มีเส้นทางไปวงนี้อยู่แล้ว ลบของเดิมก่อนด้วย remove route หรือใส่ distance ให้ต่างกันเพื่อทำเป็นทางสำรอง`);
     net.updateDevice(dev.id, { routes: [...dev.routes, route] });
-    return `เพิ่มเส้นทาง ${route.dest}/${bits} ผ่าน ${next} แล้ว${distance > 1 ? ` ระยะ ${distance}` : ''}`;
+    return `เพิ่มเส้นทาง ${route.dest}/${bits} ผ่าน ${next} แล้ว${distance > 1 ? ` ระยะ ${distance}` : ''}${track ? ` ใช้เมื่อ IP SLA ${track} ผ่าน` : ''}`;
   }
 
   function removeRoute({ net, dev }, dest, word, via) {
@@ -373,8 +382,9 @@
     ...(x.passive ? [`set passive ${name} on`] : []),
     ...(x.standby ? [`set standby ${name} ${x.standby.group} ${x.standby.ip || 'none'}${x.standby.priority === 100 ? '' : ` priority ${x.standby.priority}`}${x.standby.preempt ? ' preempt' : ''}`] : []),
     ...(x.zone ? [`set zone ${name} ${x.zone}`] : []),
+    ...NL.Routing.ifaceSetLines(name, x),
   ];
-  const routeLine = (x) => `add route ${x.dest}/${NL.prefixLength(x.mask)} via ${x.via}${x.distance ? ` distance ${x.distance}` : ''}`;
+  const routeLine = (x) => `add route ${x.dest}/${NL.prefixLength(x.mask)} via ${x.via}${x.distance ? ` distance ${x.distance}` : ''}${x.track ? ` track ${x.track}` : ''}`;
 
   /* ---------- BGP ---------- */
   const needBgp = (dev) => (dev.bgp.as ? dev.bgp : fail('ยังไม่ได้เปิด BGP เปิดด้วย set bgp <เลข AS>'));
@@ -393,6 +403,10 @@
   function routerConfig(net, dev) {
     const lines = [`set name ${dev.name}`, ...NL.Mgmt.setLines(dev), ...nearbyConfig(dev), ...dev.zones.map((x) => `add zone ${x}`)];
     for (const iface of net.ifaces(dev)) {
+      if (iface.tunnel) {
+        lines.push(NL.Routing.tunnelSetLine(NL.Routing.tunnelSlot(dev, iface.name)), ...extraConfig(iface.name, iface));
+        continue;
+      }
       const port = dev.ports[iface.port];
       if (iface.ip) lines.push(`set ip ${iface.name} ${iface.ip}/${NL.prefixLength(iface.mask)}`);
       if (iface.ip6) lines.push(`set ip ${iface.name} ${iface.ip6}/${iface.prefix6}`);
@@ -416,6 +430,7 @@
     if (dev.bgp.as) lines.push(`set bgp ${dev.bgp.as}`);
     for (const x of dev.bgp.peers) lines.push(`add peer ${x.ip} as ${x.as}`);
     for (const x of dev.bgp.networks) lines.push(`add network ${x.dest}/${NL.prefixLength(x.mask)}`);
+    lines.push(...NL.Routing.setLines(dev));
     for (const x of dev.acl) lines.push(`add acl ${ruleText(dev, x, false)}`);
     if (dev.aclDefault === 'deny') lines.push('set acl default deny');
     for (const x of dev.acl6) lines.push(`add acl6 ${ruleText(dev, x, true)}`);
@@ -456,6 +471,7 @@
     if (dev.layer3) lines.push('set layer3 on');
     for (const x of dev.routes) lines.push(routeLine(x));
     if (dev.routing) lines.push(`set routing ${dev.routing}`);
+    lines.push(...NL.Routing.setLines(dev));
     for (const key of ['snooping', 'inspection']) {
       if (dev[key].vlans) lines.push(`set ${key} vlan ${dev[key].vlans}`);
       if (dev[key].on) lines.push(`set ${key} on`);
@@ -476,7 +492,7 @@
   }
 
   /** ที่มาของเส้นทาง เช่น ospf 20 [110]  เลขในวงเล็บคือ Administrative Distance */
-  const sourceText = (x) => x.kind + (x.kind === 'bgp' ? ` AS ${x.path.join(' ')}` : x.metric === undefined ? '' : ` ${x.metric}`) + (x.inter ? ' inter-area' : '') + (x.kind === 'connected' || (x.kind === 'static' && x.distance === 1) ? '' : ` [${x.distance}]`);
+  const sourceText = (x) => x.kind + (x.kind === 'bgp' ? ` AS ${x.path.join(' ')}` : x.metric === undefined ? '' : ` ${x.metric}`) + (x.inter ? ' inter-area' : '') + (x.ext ? ' external' : '') + (x.drop ? ' summary (discard)' : '') + (x.track ? ` track ${x.track}` : '') + (x.kind === 'connected' || (x.kind === 'static' && x.distance === 1) ? '' : ` [${x.distance}]`);
   const routeState = (x) => (x.best ? 'active' : x.active ? 'backup' : 'inactive');
 
   const NEAR_SHOW = Object.fromEntries(['cdp', 'lldp'].map((proto) => [proto, ({ net, dev }, print) => {
@@ -558,7 +574,7 @@
         if (!dev.routing) return;
         print(`${dev.routing.toUpperCase()} (IPv4)`);
       }
-      if (!dev.routing) print('ยังไม่ได้เปิด RIP หรือ OSPF เปิดด้วย set routing rip หรือ set routing ospf');
+      if (!NL.Routing.protocolsOf(net, dev).length) print('ยังไม่ได้เปิดการแลกเส้นทาง เปิดด้วย set routing rip, set routing ospf หรือ set routing eigrp');
       else if (!dev.neighbors.length) print('ยังไม่มีเพื่อนบ้าน');
       else table(print, ['Port', 'Address', 'Router'], dev.neighbors.map((x) => [net.ifaces(dev).find((i) => i.key === x.key).name, x.ip, net.devices.get(x.id).name]));
       for (const x of dev.strangers) print(`${net.devices.get(x.id).name} (${x.ip}) ยังไม่เป็นเพื่อนบ้าน: ${x.why}`);
@@ -753,6 +769,16 @@
 
   const PORT_USAGE = 'set port <พอร์ต> ตามด้วย up, down, desc <ข้อความ>, access <vlan>, trunk, allowed <vlan|all>, native <vlan>, security ..., trust ..., channel ... หรือ speed, duplex, mdix, poe, voice, portfast, bpduguard, bpdufilter, guard, stpcost, storm, stormaction, raguard, cdp, lldp';
 
+  /** ค่าของ Routing เพิ่มเติม: ใช้กติกาชุดเดียวกับหน้าตั้งค่า (routing.js) */
+  const advanced = (key, remove) => ({ net, dev }, args, raw) => {
+    try {
+      NL.Routing.edit(net, dev, key, key === 'ospfkey' && raw ? [args[0], raw[1]] : args, remove); // รหัสต้องไม่ถูกแปลงเป็นตัวพิมพ์เล็ก
+    } catch (err) {
+      fail(err.message);
+    }
+    return remove ? 'ลบแล้ว' : 'บันทึกแล้ว';
+  };
+
   const ROUTER_SET = {
     wifi({ net, dev }, [key], raw) {
       try {
@@ -789,7 +815,7 @@
       return `แลกเส้นทาง IPv6 อัตโนมัติ: ${value === 'ospf' ? 'OSPFv3' : 'off'}`;
     },
     zone(ctx, [name, value]) {
-      const slot = slotOf(ctx.dev, name);
+      const slot = anySlot(ctx.dev, name);
       if (!value) fail('วิธีใช้: set zone <พอร์ต> <ชื่อ Zone> หรือ off');
       const zone = value === 'off' ? '' : knownZone(ctx.dev, value);
       NL.setExtras(slot, { ...slot, zone });
@@ -809,14 +835,20 @@
       ctx.net.updateDevice(ctx.dev.id, {});
       return `DHCP Relay ของ ${name}: ${value}`;
     },
-    cost({ net, dev }, [name, value]) {
+    cost(ctx, [name, value]) {
+      const { net, dev } = ctx;
+      if (/^tunnel\d+$/.test(name || '')) return advanced('tunnel', false)(ctx, [name.slice(6), 'cost', value]);
       const port = dev.ports[portIndex(dev, name)];
       port.cost = wholeNumber(value, 1, 65535, 'Cost');
       net.updateDevice(dev.id, {});
       return `Cost ของ ${port.name} เป็น ${port.cost} แล้ว`;
     },
-    routing({ net, dev }, [value]) {
-      oneOf(value, ['off', 'rip', 'ospf'], 'set routing off|rip|ospf');
+    routing({ net, dev }, [value, as]) {
+      oneOf(value, ['off', ...NL.Routing.PROTOCOLS], 'set routing off|rip|ospf หรือ set routing eigrp [เลข AS]');
+      if (as !== undefined) {
+        if (value !== 'eigrp') fail('เลข AS ใช้กับ eigrp เท่านั้น');
+        dev.rt.as = wholeNumber(as, 1, NL.MAX_AS, 'เลข AS ของ EIGRP');
+      }
       net.updateDevice(dev.id, { routing: value === 'off' ? '' : value });
       return `แลกเส้นทางอัตโนมัติ: ${value}`;
     },
@@ -835,7 +867,7 @@
     },
     bgp(ctx, [value]) {
       if (value === 'off') {
-        ctx.net.updateDevice(ctx.dev.id, { bgp: { as: 0, peers: [], networks: [] } });
+        NL.Routing.stop(ctx.net, ctx.dev, 'bgp');
         return 'ปิด BGP แล้ว';
       }
       saveBgp(ctx, { as: wholeNumber(value, 1, NL.MAX_AS, 'เลข AS') });
@@ -1028,7 +1060,7 @@
       const { dev } = ctx;
       const zone = zoneOf(value);
       if (!dev.zones.includes(zone)) fail(`ไม่มี Zone ${zone}`);
-      for (const slot of dev.ports.flatMap((p) => [p, ...p.subs])) if (slot.zone === zone) NL.setExtras(slot, { ...slot, zone: '' });
+      for (const slot of [...dev.ports.flatMap((p) => [p, ...p.subs]), ...dev.rt.tunnels]) if (slot.zone === zone) NL.setExtras(slot, { ...slot, zone: '' });
       saveZones(ctx, { zones: dev.zones.filter((x) => x !== zone), zoneRules: dev.zoneRules.filter((x) => x.from !== zone && x.to !== zone) });
       return `ลบ Zone ${zone} และกฎที่ใช้ Zone นี้แล้ว`;
     },
@@ -1126,6 +1158,22 @@
     }
     return remove ? 'ลบแล้ว' : 'บันทึกแล้ว';
   };
+  // Routing เพิ่มเติม (routing.js)  คำสั่ง -> หัวข้อที่แก้
+  const ROUTING_WORDS = {
+    set: { igp: 'igp', ospfpriority: 'ospfpriority', ospfkey: 'ospfkey', routerid: 'routerid', eigrpas: 'eigrpas', tunnel: 'tunnel', pbr: 'policy' },
+    add: { summary: 'summary', redistribute: 'redistribute', stub: 'stub', range: 'range', sla: 'sla' },
+    remove: { summary: 'summary', redistribute: 'redistribute', stub: 'stub', range: 'range', sla: 'sla', pbr: 'policy', tunnel: 'tunnel' },
+  };
+  for (const [router, onSwitch, words] of [[ROUTER_SET, SWITCH_SET, ROUTING_WORDS.set], [ROUTER_ADD, SWITCH_ADD, ROUTING_WORDS.add], [ROUTER_REMOVE, SWITCH_REMOVE, ROUTING_WORDS.remove]]) {
+    for (const [word, key] of Object.entries(words)) {
+      router[word] = advanced(key, words === ROUTING_WORDS.remove);
+      if (word !== 'tunnel') onSwitch[word] = router[word];
+    }
+  }
+  for (const [key, lines] of Object.entries(NL.Routing.SHOW)) {
+    ROUTER_SHOW[key] = ({ net, dev }, print) => lines(net, dev).forEach((x) => print(x));
+    if (key !== 'tunnel') SWITCH_SHOW[key] = (ctx, print) => needLayer3(ctx.dev) && ROUTER_SHOW[key](ctx, print);
+  }
   for (const menu of [ROUTER_SET, SWITCH_SET]) menu.manage = manage(false);
   for (const menu of [ROUTER_REMOVE, SWITCH_REMOVE]) menu.manage = manage(true);
   for (const menu of [ROUTER_SHOW, SWITCH_SHOW]) {
@@ -1150,14 +1198,15 @@
     router: [
       'ดูสถานะ',
       '  show ports | links | cdp | lldp | routes | arp | acl | nat | neighbors | standby | bgp | zones | vpn | config',
+      '  show protocols | dr | topology | tunnel | sla | pbr',
       'ทดสอบ',
       '  ping <ip> [จำนวน]     tracert <ip>',
       'ตั้งค่า (ใช้ได้ทั้ง IPv4 และ IPv6)',
       '  set ip lan1 192.168.1.254/24     set ip lan1.10 192.168.10.254/24',
       '  set ip lan1 2001:db8:1::1/64     set ip lan1 off     set ip6 lan1 off',
       '  add route 192.168.3.0/24 via 10.0.0.2     remove route 192.168.3.0/24',
-      '  add route 192.168.3.0/24 via 10.0.1.2 distance 200     (ทางสำรอง ยิ่งเลขน้อยยิ่งถูกเลือกก่อน)',
-      '  set routing off|rip|ospf     set cost lan1 10     set area lan1 1     set passive lan1 on|off',
+      '  add route 192.168.3.0/24 via 10.0.1.2 distance 200 [track 1]     (ทางสำรอง ยิ่งเลขน้อยยิ่งถูกเลือกก่อน)',
+      '  set routing off|rip|ospf     set routing eigrp 100     set cost lan1 10     set area lan1 1     set passive lan1 on|off',
       '  set port lan1 up|down     set port lan1 desc <ข้อความ>',
       '  set port lan1 speed auto|10|100|1000     set port lan1 duplex auto|full|half     set cdp|lldp on|off',
       '  set nat lan1 inside|outside|off     set relay lan1 <ip>|off',
@@ -1169,6 +1218,14 @@
       'BGP',
       '  set bgp 65001|off     add peer 203.0.113.1 as 65002     add network 192.168.1.0/24',
       '  remove peer 203.0.113.1     remove network 192.168.1.0/24',
+      'Routing เพิ่มเติม',
+      '  set igp lan1 rip|ospf|eigrp|off|auto     (พอร์ตนี้ใช้คนละโปรโตคอลกับตัวหลัก)     set routerid 1.1.1.1|off',
+      '  add redistribute static|connected|rip|ospf|eigrp|bgp|default to ospf [metric 20]     remove redistribute rip to ospf',
+      '  set ospfpriority lan1 100     set ospfkey lan1 <รหัส>|off     add stub 1 [total]     add range 1 10.1.0.0/16',
+      '  add summary lan1 10.1.0.0/16     (รวมวงที่ประกาศทาง lan1 ของ RIP และ EIGRP)',
+      '  set tunnel 1 ip 172.16.0.1/30 from lan2 to 198.51.100.1     remove tunnel 1',
+      '  add sla 1 8.8.8.8     add route 0.0.0.0/0 via 203.0.113.1 track 1',
+      '  set pbr 10 via 10.0.0.2 [in lan1] [from 192.168.1.0/24] [to 10.9.0.0/16] [proto http]     remove pbr 10',
       'ACL (IPv6 ใช้คำว่า acl6)',
       '  add acl deny icmp from 192.168.2.0/24 to any in lan1     remove acl 1',
       '  set acl default permit|deny     set acl stateful|silent on|off',

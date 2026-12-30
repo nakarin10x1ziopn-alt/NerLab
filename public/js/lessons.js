@@ -19,6 +19,14 @@
   const lan = (ip, extra) => ({ ip, mask: MASK, ...extra });
 
   /* ---------- ตัวช่วยตรวจคำตอบ ---------- */
+  /** ไปถึงปลายทางโดยผ่าน through และไม่ผ่าน without */
+  async function passes(c, from, to, through, without) {
+    const [a, b] = [c.find(from), c.find(to)];
+    if (!a || !b) return false;
+    const found = await NL.Tools.trace(c.sim, a, b);
+    return Boolean(found.ok) && found.path.includes(through) && !found.path.includes(without);
+  }
+
   class Checker {
     constructor(net) {
       this.source = net;
@@ -1495,6 +1503,188 @@
         ['Laptop0 ได้ IP ทาง Wi-Fi จาก WiFiRouter0', (c) => c.leased('lt0') && c.net.wifiStatus(c.find('lt0')).ok],
         ['Laptop0 เปิดเว็บของ WebServer ได้', (c) => c.opens('lt0', 'sv0', 80)],
         ['ISP ไม่มีเส้นทางไปวงในบ้าน', (c) => Boolean(c.find('r1')) && c.find('r1').routes.length === 0],
+      ],
+    },
+    {
+      id: 'eigrp-start',
+      title: 'EIGRP เลือกทางที่เร็วกว่า',
+      goal: 'ให้ Router ทั้งสามตัวแลกเส้นทางด้วย EIGRP AS 100 แล้ว PC0 ไปหา PC1 ได้โดยอ้อมทาง Router2 เพราะสายตรงระหว่าง Router0 กับ Router1 เร็วแค่ 10 Mbps ห้ามเพิ่ม Static Route',
+      hints: ['แท็บตาราง Routing เลือก EIGRP ที่ Router0 และ Router2 ส่วนเลข AS อยู่ในแท็บย่อยโปรโตคอลรายพอร์ต', 'Router1 เปิด EIGRP อยู่แล้ว แต่เลข AS ไม่ตรงกับที่ต้องการ', 'EIGRP คิด Metric จากความเร็วที่ช้าที่สุดตลอดทาง จึงยอมอ้อมถ้าสายเร็วกว่า ดูได้ด้วย show ip eigrp topology'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -360, 110, '192.168.1.1', '192.168.1.254'), pc('pc1', 'PC1', 360, 110, '192.168.3.1', '192.168.3.254'),
+          box('router', 'r0', 'Router0', -190, 20, { ports: [lan('192.168.1.254'), lan('10.0.1.1', { speed: 10 }), lan('10.0.2.1')] }),
+          box('router', 'r1', 'Router1', 190, 20, { routing: 'eigrp', rt: { as: 200 }, ports: [lan('192.168.3.254'), lan('10.0.1.2', { speed: 10 }), lan('10.0.3.1')] }),
+          box('router', 'r2', 'Router2', 0, -160, { ports: [lan('10.0.2.2'), lan('10.0.3.2')] }),
+        ],
+        links: [wire('pc0', 0, 'r0', 0), wire('r0', 1, 'r1', 1), wire('r0', 2, 'r2', 0), wire('r2', 1, 'r1', 2), wire('r1', 0, 'pc1', 0)],
+      }),
+      tasks: [
+        ['Router ทั้งสามตัวใช้ EIGRP AS 100', (c) => ['r0', 'r1', 'r2'].every((id) => c.find(id) && c.find(id).routing === 'eigrp' && c.find(id).rt.as === 100)],
+        ['Router0 ไปวง 192.168.3.0/24 ทาง Router2', (c) => Boolean(c.find('r0')) && c.net.routingTable(c.find('r0')).some((x) => x.best && x.kind === 'eigrp' && x.dest === '192.168.3.0' && x.via === '10.0.2.2')],
+        ['PC0 Ping ไป PC1 ได้', (c) => c.reach('pc0', 'pc1')],
+        ['ไม่มี Static Route', (c) => c.all('router').every((d) => !d.routes.length)],
+      ],
+    },
+    {
+      id: 'redistribute',
+      title: 'เชื่อม OSPF กับ RIP',
+      goal: 'สำนักงานใหญ่ใช้ OSPF ส่วนสาขาเก่าใช้ RIP และมี Border อยู่ตรงกลาง ตั้ง Border ให้แลกเส้นทางระหว่างสองฝั่ง ให้ PC0 กับ PC1 คุยกันได้ โดยไม่แก้ HQ และ Branch',
+      hints: ['Border ใช้ OSPF ทั้งเครื่อง แต่ lan2 ต้องคุย RIP กับ Branch ตั้งที่แท็บย่อยโปรโตคอลรายพอร์ต', 'แท็บย่อยแลกและรวมเส้นทาง: ต้องนำ RIP เข้า OSPF และนำ OSPF เข้า RIP ครบทั้งสองทิศทาง'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -380, 100, '192.168.1.1', '192.168.1.254'), pc('pc1', 'PC1', 380, 100, '192.168.2.1', '192.168.2.254'),
+          box('router', 'hq', 'HQ', -210, -50, { routing: 'ospf', ports: [lan('192.168.1.254'), lan('10.0.1.1')] }),
+          box('router', 'mid', 'Border', 0, -50, { routing: 'ospf', ports: [lan('10.0.1.2'), lan('10.0.2.1')] }),
+          box('router', 'br', 'Branch', 210, -50, { routing: 'rip', ports: [lan('192.168.2.254'), lan('10.0.2.2')] }),
+        ],
+        links: [wire('pc0', 0, 'hq', 0), wire('hq', 1, 'mid', 0), wire('mid', 1, 'br', 1), wire('br', 0, 'pc1', 0)],
+      }),
+      tasks: [
+        ['Border เป็นเพื่อนบ้านกับทั้ง HQ และ Branch', (c) => Boolean(c.find('mid')) && ['hq', 'br'].every((id) => c.find('mid').neighbors.some((x) => x.id === id))],
+        ['HQ รู้จักวง 192.168.2.0/24 จากนอก OSPF', (c) => Boolean(c.find('hq')) && c.net.routingTable(c.find('hq')).some((x) => x.best && x.kind === 'ospf' && x.ext && x.dest === '192.168.2.0')],
+        ['PC0 Ping ไป PC1 ได้', (c) => c.reach('pc0', 'pc1')],
+        ['HQ ยังใช้ OSPF, Branch ยังใช้ RIP และไม่มี Static Route', (c) => Boolean(c.find('hq') && c.find('br')) && c.find('hq').routing === 'ospf' && c.find('br').routing === 'rip' && c.all('router').every((d) => !d.routes.length)],
+      ],
+    },
+    {
+      id: 'ospf-dr',
+      title: 'OSPF: เลือก DR และใส่รหัสยืนยัน',
+      goal: 'Router สามตัวต่อผ่าน Switch ตัวเดียวกัน ให้ Core เป็น DR เสมอ ให้ BranchC ไม่มีวันเป็น DR และใช้รหัสยืนยัน lab-ospf ให้ครบทุกตัวบนวง 10.0.0.0/24',
+      hints: ['แท็บตาราง Routing แล้วเลือกโปรโตคอลรายพอร์ต: Priority มากกว่าได้เป็น DR ส่วน 0 แปลว่าไม่ลงเลือก', 'รหัสยืนยันต้องตรงกันทุกตัวในวงเดียวกัน ระหว่างที่ยังใส่ไม่ครบ ตัวที่ไม่ตรงจะหลุดจากเพื่อนบ้านก่อน'],
+      lab: () => ({
+        devices: [
+          box('switch', 'sw0', 'Switch0', 0, -40),
+          pc('pc0', 'PC0', -360, -150, '192.168.1.1', '192.168.1.254'), pc('pc1', 'PC1', 360, -150, '192.168.2.1', '192.168.2.254'),
+          box('router', 'r0', 'Core', -190, -150, { routing: 'ospf', ports: [lan('10.0.0.1'), lan('192.168.1.254')] }),
+          box('router', 'r1', 'BranchB', 190, -150, { routing: 'ospf', ports: [lan('10.0.0.2'), lan('192.168.2.254')] }),
+          box('router', 'r2', 'BranchC', 0, 120, { routing: 'ospf', ports: [lan('10.0.0.3'), lan('192.168.3.254')] }),
+        ],
+        links: [wire('pc0', 0, 'r0', 1), wire('pc1', 0, 'r1', 1), wire('r0', 0, 'sw0', 0), wire('r1', 0, 'sw0', 1), wire('r2', 0, 'sw0', 2)],
+      }),
+      tasks: [
+        ['Core เป็น DR ของวง 10.0.0.0/24', (c) => Boolean(c.find('r1')) && c.find('r1').seats.some((x) => x.dr === 'r0') && c.find('r1').neighbors.some((x) => x.id === 'r0')],
+        ['BranchC ตั้ง Priority เป็น 0', (c) => Boolean(c.find('r2')) && c.find('r2').ports[0].ospfPriority === 0],
+        ['ทุกตัวใช้รหัสยืนยัน lab-ospf และเป็นเพื่อนบ้านกันครบ', (c) => ['r0', 'r1', 'r2'].every((id) => c.find(id) && c.find(id).ports[0].ospfKey === 'lab-ospf' && c.find(id).neighbors.length === 2)],
+        ['PC0 Ping ไป PC1 ได้', (c) => c.reach('pc0', 'pc1')],
+      ],
+    },
+    {
+      id: 'ospf-stub',
+      title: 'OSPF: ลดตารางของสาขาด้วย Stub Area',
+      goal: 'Branch อยู่ใน Area 1 และมีทางออกทางเดียวคือ ABR ตั้ง Area 1 เป็น Totally Stub ให้ Branch เหลือแค่ Default Route จาก OSPF แต่ยังไปหา PC1 และ WebServer ได้',
+      hints: ['ตั้ง Area 1 เป็น Stub ที่ทั้ง ABR และ Branch ถ้าตั้งฝั่งเดียวจะเลิกเป็นเพื่อนบ้านกัน', 'แบบ Totally Stub ต้องเลือกที่ ABR เพราะ ABR เป็นคนตัดวงของ Area อื่นออก', 'คำสั่งคือ area 1 stub no-summary ในหมวด router ospf 1'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -400, 100, '192.168.1.1', '192.168.1.254'), pc('pc1', 'PC1', 60, 120, '192.168.2.1', '192.168.2.254'),
+          box('router', 'br', 'Branch', -240, -50, { routing: 'ospf', ports: [lan('192.168.1.254', { area: 1 }), lan('10.0.1.2', { area: 1 })] }),
+          box('router', 'abr', 'ABR', -80, -50, { routing: 'ospf', ports: [lan('10.0.1.1', { area: 1 }), lan('10.0.2.1')] }),
+          box('router', 'edge', 'Edge', 100, -50, { routing: 'ospf', ports: [lan('10.0.2.2'), lan('192.168.2.254'), lan('203.0.113.2')], routes: [{ dest: '198.51.100.0', mask: MASK, via: '203.0.113.1' }], rt: { redistribute: [{ from: 'static', to: 'ospf' }] } }),
+          box('router', 'isp', 'ISP', 260, -50, { ports: [lan('203.0.113.1'), lan('198.51.100.1')], routes: [{ dest: '192.168.0.0', mask: '255.255.0.0', via: '203.0.113.2' }] }),
+          server('sv0', 'WebServer', 400, 100, '198.51.100.10', '198.51.100.1'),
+        ],
+        links: [wire('pc0', 0, 'br', 0), wire('br', 1, 'abr', 0), wire('abr', 1, 'edge', 0), wire('edge', 1, 'pc1', 0), wire('edge', 2, 'isp', 0), wire('isp', 1, 'sv0', 0)],
+      }),
+      tasks: [
+        ['Branch กับ ABR เป็นเพื่อนบ้านกันใน Area 1', (c) => Boolean(c.find('br') && c.find('abr')) && c.find('br').ports[1].area === 1 && c.find('br').neighbors.some((x) => x.id === 'abr')],
+        ['Branch ได้จาก OSPF แค่ Default Route', (c) => {
+          const rows = c.find('br') ? c.net.routingTable(c.find('br')).filter((x) => x.kind === 'ospf') : [];
+          return rows.length === 1 && rows[0].dest === '0.0.0.0' && rows[0].best;
+        }],
+        ['PC0 Ping ไป PC1 และ WebServer ได้', (c) => c.reachAll([['pc0', 'pc1'], ['pc0', 'sv0']])],
+        ['Branch ไม่มี Static Route', (c) => Boolean(c.find('br')) && !c.find('br').routes.length],
+      ],
+    },
+    {
+      id: 'route-summary',
+      title: 'รวมหลายวงเป็นวงเดียว',
+      goal: 'Branch มีวง 10.1.0.0/24 ถึง 10.1.3.0/24 ให้ประกาศไปหา HQ เป็นวงเดียวคือ 10.1.0.0/22 โดย PC0 ยัง Ping ไป PC1 ได้',
+      hints: ['ตั้งที่ Branch แท็บตาราง Routing เลือกแลกและรวมเส้นทาง แล้วรวมวงที่ประกาศออกทาง lan1', 'สี่วงติดกันที่เริ่มที่ 10.1.0.0 รวมกันได้พอดีเป็น /22 หรือ 255.255.252.0', 'คำสั่งคือ ip summary-address 10.1.0.0 255.255.252.0 ที่ interface lan1'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -360, 90, '192.168.1.1', '192.168.1.254'), pc('pc1', 'PC1', 340, 90, '10.1.2.10', '10.1.2.1'),
+          box('router', 'hq', 'HQ', -190, -50, { routing: 'eigrp', ports: [lan('10.0.0.1'), lan('192.168.1.254')] }),
+          box('router', 'br', 'Branch', 30, -50, { routing: 'eigrp', ports: [lan('10.0.0.2'), lan('10.1.0.1', { subs: [10, 20, 30].map((vlan, i) => ({ vlan, ip: `10.1.${i + 1}.1`, mask: MASK, helper: '', nat: '' })) })] }),
+          box('switch', 'sw0', 'Switch0', 200, -50, { ports: [{ vlan: 20 }, {}, {}, {}, {}, {}, {}, { mode: 'trunk' }] }),
+        ],
+        links: [wire('pc0', 0, 'hq', 1), wire('hq', 0, 'br', 0), wire('br', 1, 'sw0', 7), wire('pc1', 0, 'sw0', 0)],
+      }),
+      tasks: [
+        ['HQ ได้วง 10.1.0.0/22 จาก Branch', (c) => Boolean(c.find('hq')) && c.net.routingTable(c.find('hq')).some((x) => x.kind === 'eigrp' && x.best && x.dest === '10.1.0.0' && x.mask === '255.255.252.0')],
+        ['HQ ไม่เห็นวงย่อยของ Branch แล้ว', (c) => Boolean(c.find('hq')) && c.find('hq').neighbors.length > 0 && !c.net.routingTable(c.find('hq')).some((x) => x.kind === 'eigrp' && x.dest.startsWith('10.1.') && x.mask === MASK)],
+        ['PC0 Ping ไป PC1 ได้', (c) => c.reach('pc0', 'pc1')],
+      ],
+    },
+    {
+      id: 'policy-route',
+      title: 'แยกทางออกตามเครื่อง',
+      goal: 'ทั้งบริษัทออกทาง FastISP อยู่แล้ว ให้เฉพาะ GuestPC (192.168.2.0/24) ไปหา WebServer ทาง SlowISP แทน ส่วน StaffPC ยังใช้ FastISP เหมือนเดิม',
+      hints: ['ตาราง Routing ดูแค่ปลายทาง จึงแยกตามต้นทางไม่ได้ ใช้แท็บย่อยเส้นทางตามเงื่อนไขของ Office', 'ใส่ต้นทาง 192.168.2.0/24 และส่งต่อไปที่ IP ของ SlowISP คือ 10.0.2.2', 'ใช้ tracert 198.51.100.10 ที่ GuestPC เพื่อดูทางที่ผ่าน'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'StaffPC', -400, -120, '192.168.1.1', '192.168.1.254'), pc('pc1', 'GuestPC', -400, 90, '192.168.2.1', '192.168.2.254'),
+          box('router', 'r0', 'Office', -210, -20, { ports: [lan('192.168.1.254'), lan('192.168.2.254'), lan('10.0.1.1'), lan('10.0.2.1')], routes: [{ dest: '0.0.0.0', mask: '0.0.0.0', via: '10.0.1.2' }] }),
+          box('router', 'fast', 'FastISP', 0, -140, { ports: [lan('10.0.1.2'), lan('10.0.3.1')], routes: [{ dest: '198.51.100.0', mask: MASK, via: '10.0.3.2' }, { dest: '192.168.0.0', mask: '255.255.0.0', via: '10.0.1.1' }] }),
+          box('router', 'slow', 'SlowISP', 0, 100, { ports: [lan('10.0.2.2'), lan('10.0.4.1')], routes: [{ dest: '198.51.100.0', mask: MASK, via: '10.0.4.2' }, { dest: '192.168.0.0', mask: '255.255.0.0', via: '10.0.2.1' }] }),
+          box('router', 'far', 'WebRouter', 210, -20, { ports: [lan('10.0.3.2'), lan('10.0.4.2'), lan('198.51.100.1')], routes: [{ dest: '192.168.0.0', mask: '255.255.0.0', via: '10.0.3.1' }] }),
+          server('sv0', 'WebServer', 390, -20, '198.51.100.10', '198.51.100.1'),
+        ],
+        links: [wire('pc0', 0, 'r0', 0), wire('pc1', 0, 'r0', 1), wire('r0', 2, 'fast', 0), wire('r0', 3, 'slow', 0), wire('fast', 1, 'far', 0), wire('slow', 1, 'far', 1), wire('far', 2, 'sv0', 0)],
+      }),
+      tasks: [
+        ['GuestPC ไปหา WebServer ทาง SlowISP', (c) => passes(c, 'pc1', 'sv0', 'slow', 'fast')],
+        ['StaffPC ยังไปหา WebServer ทาง FastISP', (c) => passes(c, 'pc0', 'sv0', 'fast', 'slow')],
+        ['Default Route ของ Office ยังเป็น FastISP', (c) => Boolean(c.find('r0')) && c.net.routingTable(c.find('r0')).some((x) => x.best && x.dest === '0.0.0.0' && x.via === '10.0.1.2')],
+      ],
+    },
+    {
+      id: 'gre-site',
+      title: 'เชื่อมสองสาขาด้วยอุโมงค์ GRE',
+      goal: 'BranchA และ BranchB ต่ออินเทอร์เน็ตอยู่แล้ว สร้างอุโมงค์ GRE ระหว่างกัน แล้วให้ PC0 กับ PC1 คุยกันผ่านอุโมงค์ โดย ISP ต้องไม่รู้จักวงภายใน',
+      hints: ['แท็บ VPN เลือก GRE Tunnel: ออกทาง lan2 ปลายอุโมงค์คือ IP lan2 ของอีกสาขา', 'IP ในอุโมงค์สองฝั่งต้องอยู่วงเดียวกัน เช่น 172.16.0.1/30 กับ 172.16.0.2/30', 'อุโมงค์ขึ้นแล้วยังต้องบอกทาง: เพิ่ม Static Route ไปวงของอีกสาขาโดยใช้ IP ในอุโมงค์ของอีกฝั่งเป็น Next Hop หรือเปิด OSPF ที่ทั้งสองสาขา'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -430, 100, '192.168.1.1', '192.168.1.254'), pc('pc1', 'PC1', 430, 100, '192.168.2.1', '192.168.2.254'),
+          box('router', 'r0', 'BranchA', -260, -50, { ports: [lan('192.168.1.254'), lan('203.0.113.2')], routes: [{ dest: '0.0.0.0', mask: '0.0.0.0', via: '203.0.113.1' }] }),
+          box('router', 'isp', 'ISP', 0, -50, { ports: [lan('203.0.113.1'), lan('198.51.100.1')] }),
+          box('router', 'r1', 'BranchB', 260, -50, { ports: [lan('192.168.2.254'), lan('198.51.100.2')], routes: [{ dest: '0.0.0.0', mask: '0.0.0.0', via: '198.51.100.1' }] }),
+        ],
+        links: [wire('pc0', 0, 'r0', 0), wire('r0', 1, 'isp', 0), wire('isp', 1, 'r1', 1), wire('r1', 0, 'pc1', 0)],
+      }),
+      tasks: [
+        ['อุโมงค์ GRE ระหว่าง BranchA กับ BranchB เชื่อมต่อแล้ว', (c) => ['r0', 'r1'].every((id) => c.find(id) && c.find(id).rt.tunnels.some((x) => c.net.tunnelState(c.find(id), x.id).peer))],
+        ['PC0 Ping ไป PC1 ได้', (c) => c.reach('pc0', 'pc1')],
+        ['ISP ไม่มีเส้นทางไปวงภายใน', (c) => Boolean(c.find('isp')) && !c.net.routingTable(c.find('isp')).some((x) => x.kind !== 'connected')],
+      ],
+    },
+    {
+      id: 'sla-backup',
+      title: 'สลับไปทางสำรองเองด้วย IP SLA',
+      goal: 'Office ใช้ MainISP เป็นหลักและมี BackupISP สำรองไว้ (Distance 200) แต่ถ้าเน็ตเสียหลัง MainISP พอร์ตของ Office ยังติดอยู่ จึงไม่สลับ ตั้ง IP SLA ตรวจ 10.0.3.2 แล้วให้เส้นทางหลักหยุดใช้เองเมื่อตรวจไม่ผ่าน',
+      hints: ['แท็บตาราง Routing เลือกเส้นทางตามเงื่อนไข แล้วเพิ่ม IP SLA เลข 1 ตรวจ 10.0.3.2', 'ลบ Default Route ไป 10.0.1.2 แล้วเพิ่มใหม่โดยเลือกใช้เมื่อ IP SLA 1 ผ่าน', 'ลองลบสายระหว่าง MainISP กับ WebRouter แล้ว Ping อีกครั้ง จากนั้นกด Undo เพื่อต่อกลับ'],
+      lab: () => ({
+        devices: [
+          pc('pc0', 'PC0', -390, -20, '192.168.1.1', '192.168.1.254'),
+          box('router', 'r0', 'Office', -210, -20, { ports: [lan('192.168.1.254'), lan('10.0.1.1'), lan('10.0.2.1')], routes: [{ dest: '0.0.0.0', mask: '0.0.0.0', via: '10.0.1.2' }, { dest: '0.0.0.0', mask: '0.0.0.0', via: '10.0.2.2', distance: 200 }] }),
+          box('router', 'main', 'MainISP', 0, -140, { ports: [lan('10.0.1.2'), lan('10.0.3.1')], routes: [{ dest: '198.51.100.0', mask: MASK, via: '10.0.3.2' }, { dest: '192.168.1.0', mask: MASK, via: '10.0.1.1' }] }),
+          box('router', 'back', 'BackupISP', 0, 100, { ports: [lan('10.0.2.2'), lan('10.0.4.1')], routes: [{ dest: '198.51.100.0', mask: MASK, via: '10.0.4.2' }, { dest: '192.168.1.0', mask: MASK, via: '10.0.2.1' }] }),
+          box('router', 'far', 'WebRouter', 210, -20, { ports: [lan('10.0.3.2'), lan('10.0.4.2'), lan('198.51.100.1')], routes: [{ dest: '192.168.1.0', mask: MASK, via: '10.0.3.1' }, { dest: '192.168.1.0', mask: MASK, via: '10.0.4.1', distance: 200 }, { dest: '10.0.1.0', mask: MASK, via: '10.0.3.1' }] }),
+          server('sv0', 'WebServer', 390, -20, '198.51.100.10', '198.51.100.1'),
+        ],
+        links: [wire('pc0', 0, 'r0', 0), wire('r0', 1, 'main', 0), wire('r0', 2, 'back', 0), wire('main', 1, 'far', 0), wire('back', 1, 'far', 1), wire('far', 2, 'sv0', 0)],
+      }),
+      tasks: [
+        ['เส้นทางหลักของ Office ใช้ IP SLA ที่ตรวจ 10.0.3.2', (c) => {
+          const dev = c.find('r0');
+          const main = dev && dev.routes.find((x) => x.dest === '0.0.0.0' && x.via === '10.0.1.2');
+          return Boolean(main && main.track) && dev.rt.slas.some((x) => x.id === main.track && x.target === '10.0.3.2');
+        }],
+        ['ตอนปกติ PC0 ไปหา WebServer ทาง MainISP', (c) => passes(c, 'pc0', 'sv0', 'main', 'back')],
+        ['ถ้าสายหลัง MainISP ขาด PC0 ยังไปหา WebServer ได้', (c) => {
+          const link = c.find('main') && c.find('main').ports[1].link;
+          if (link) c.net.removeLink(link);
+          return passes(c, 'pc0', 'sv0', 'back', 'main');
+        }],
       ],
     },
   ];

@@ -269,10 +269,10 @@ h2, h3, p { margin: 0; }
 .packet.tcp rect { fill: var(--tcp); }
 .packet.tls rect { fill: var(--tls); }
 .packet.ndp rect, .packet.icmpv6 rect, .packet.dhcpv6 rect { fill: var(--ipv6); }
-.packet.esp rect { fill: var(--vpn); }
+.packet.esp rect, .packet.gre rect { fill: var(--vpn); }
 .packet.ssh rect, .packet.telnet rect, .packet.syslog rect, .packet.ntp rect, .packet.snmp rect, .packet.radius rect, .packet.tacacs rect, .packet.tftp rect, .packet.capwap rect, .packet.eapol rect { fill: var(--manage); }
 .packet.smtp rect, .packet.pop3 rect, .packet.ftp rect { fill: var(--apps); }
-.packet.rip rect, .packet.ospf rect, .packet.bgp rect, .packet.cdp rect, .packet.lldp rect { fill: var(--routing); }
+.packet.rip rect, .packet.ospf rect, .packet.eigrp rect, .packet.bgp rect, .packet.cdp rect, .packet.lldp rect { fill: var(--routing); }
 .badge circle { stroke: var(--packet-line); stroke-width: 2; }
 .badge path { fill: none; stroke: var(--packet-line); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
 .badge.accept circle { fill: var(--ok); }
@@ -358,13 +358,13 @@ h2, h3, p { margin: 0; }
 .k-tcp { color: var(--tcp); font-weight: 600; }
 .k-tls { color: var(--tls); font-weight: 600; }
 .k-ndp, .k-icmpv6, .k-dhcpv6 { color: var(--ipv6); font-weight: 600; }
-.k-esp { color: var(--vpn); font-weight: 600; }
+.k-esp, .k-gre { color: var(--vpn); font-weight: 600; }
 .k-smtp, .k-pop3, .k-ftp { color: var(--apps); font-weight: 600; }
 .k-ssh, .k-telnet, .k-syslog, .k-ntp, .k-snmp, .k-radius, .k-tacacs, .k-tftp { color: var(--manage); font-weight: 600; }
 .guard-row input:not([type=checkbox]) { width: 8.5rem; padding: 6px 8px; border: 1px solid var(--field-line); border-radius: var(--r); background: var(--field); font-family: var(--mono); }
 .guard-row { flex-wrap: wrap; }
 .zone-list { margin: 0.5rem 0; flex-wrap: wrap; }
-.k-rip, .k-ospf, .k-bgp, .k-cdp, .k-lldp { color: var(--routing); font-weight: 600; }
+.k-rip, .k-ospf, .k-eigrp, .k-bgp, .k-cdp, .k-lldp { color: var(--routing); font-weight: 600; }
 .k-icmp { color: var(--icmp); font-weight: 600; }
 .r-accept { color: var(--ok); }
 .r-drop, .r-lost { color: var(--bad); }
@@ -434,6 +434,9 @@ h2, h3, p { margin: 0; }
 .router-form .name-row input { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid var(--field-line); border-radius: var(--r); }
 .form-error { min-height: 20px; margin: 6px 0; color: var(--bad); }
 .route-form { display: grid; grid-template-columns: 1fr 1fr 1fr 80px auto; align-items: end; gap: 8px; }
+.route-form.tracked { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+.route-form select { width: 100%; min-width: 0; }
+.row-actions { display: inline-flex; gap: 6px; }
 .route-form input { width: 100%; min-width: 0; padding: 6px 8px; border: 1px solid var(--field-line); border-radius: var(--r); font-family: var(--mono); }
 
 .dialog select { min-width: 0; max-width: 100%; padding: 6px 8px; border: 1px solid var(--field-line); border-radius: var(--r); background: var(--solid-field); color: inherit; font: inherit; }
@@ -460,6 +463,7 @@ h2, h3, p { margin: 0; }
 .form .choice label { display: flex; align-items: center; gap: 7px; }
 .form input:disabled { background: var(--sub); color: var(--ink-soft); }
 .grid-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); align-items: end; gap: 8px; }
+.table-scroll + .grid-form { margin-top: 10px; }
 .grid-form label[hidden] { display: none; }
 .air-live > * { margin: 0 0 8px; }
 .air-live > .section-title { margin-top: 14px; }

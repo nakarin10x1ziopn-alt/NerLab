@@ -1372,7 +1372,7 @@
   /* แอนิเมชันข้อมูลวิ่งตามสาย                                             */
   /* ------------------------------------------------------------------ */
   function kindVisible(kind) {
-    const name = { RIP: 'routing', OSPF: 'routing', BGP: 'routing', NDP: 'ipv6', ICMPV6: 'ipv6', DHCPV6: 'dhcp', ESP: 'vpn', CDP: 'routing', LLDP: 'routing', SSH: 'manage', TELNET: 'manage', SYSLOG: 'manage', NTP: 'manage', SNMP: 'manage', RADIUS: 'manage', TACACS: 'manage', TFTP: 'manage', CAPWAP: 'manage', EAPOL: 'manage', SMTP: 'apps', POP3: 'apps', FTP: 'apps' }[kind] || kind.toLowerCase();
+    const name = { RIP: 'routing', OSPF: 'routing', EIGRP: 'routing', BGP: 'routing', NDP: 'ipv6', ICMPV6: 'ipv6', DHCPV6: 'dhcp', ESP: 'vpn', GRE: 'vpn', CDP: 'routing', LLDP: 'routing', SSH: 'manage', TELNET: 'manage', SYSLOG: 'manage', NTP: 'manage', SNMP: 'manage', RADIUS: 'manage', TACACS: 'manage', TFTP: 'manage', CAPWAP: 'manage', EAPOL: 'manage', SMTP: 'apps', POP3: 'apps', FTP: 'apps' }[kind] || kind.toLowerCase();
     return $('filter-' + name).checked;
   }
 
@@ -1625,6 +1625,7 @@
 
   const layer2 = NL.layer2Ui({ net, sim, el, toast, dropdown, checkbox, textInput, smallButton, alertLine, wideTable, portCell, portIssues, savePorts, refresh: renderDeviceDialog, closeDialog: () => deviceDialog.close() });
 
+  const routingView = NL.routingUi({ net, el, toast, dropdown, smallButton, wideTable, gridForm, textInput, refresh: renderDeviceDialog });
   const wifiView = NL.wifiUi({ net, sim, el, toast, dropdown, smallButton, wideTable, gridForm, serviceToggle, hostProblem, cleanIp: (...a) => cleanIp(...a), refresh: renderDeviceDialog });
   const manageView = NL.manageUi({ net, sim, el, toast, dropdown, smallButton, wideTable, gridForm, serviceToggle, refresh: renderDeviceDialog });
   const appsView = NL.appsUi({
@@ -1671,6 +1672,9 @@
     );
   }
 
+  // หน้าของ Routing รวมไว้ใต้แท็บเดียว
+  const ROUTING_TABS = [['routes', 'ตาราง Routing'], ['rports', 'โปรโตคอลรายพอร์ต'], ['rshare', 'แลกและรวมเส้นทาง'], ['rpolicy', 'เส้นทางตามเงื่อนไข']];
+
   function tabsFor(dev) {
     const tabs = [['config', dev.area ? 'กรอบ' : dev.type === 'note' ? 'ข้อความ' : dev.type === 'switch' ? 'พอร์ต' : 'ตั้งค่า']];
     if (dev.type === 'server') tabs.push(['dhcp', 'DHCP'], ['dns', 'DNS'], ['web', 'เว็บ'], ['mail', 'อีเมล'], ['aaa', 'AAA'], ['inbox', 'บันทึกและเวลา'], ['files', 'ไฟล์'], ['wlc', 'ควบคุม AP']);
@@ -1680,9 +1684,9 @@
     if (NL.isHost(dev)) tabs.push(['ipv6', 'IPv6'], ['terminal', 'Command Prompt'], ['arp', 'ตาราง ARP']);
     if (dev.type === 'switch') tabs.push(['vlan', 'VLAN'], ['link', 'สายและความเร็ว'], ['power', 'PoE และเสียง'], ['stp', 'STP'], ['security', 'Port Security'], ['guard', 'กัน DHCP/ARP ปลอม'], ['storm', 'กันข้อมูลท่วม/RA'], ['near', 'เพื่อนบ้าน'], ['channel', 'EtherChannel'], ['layer3', 'Layer 3']);
     if (dev.type === 'switch' || dev.type === 'ap') tabs.push(['mac', 'ตาราง MAC']);
-    if (dev.type === 'switch' && dev.layer3) tabs.push(['routes', 'ตาราง Routing'], ['standby', 'Gateway สำรอง'], ['arp', 'ตาราง ARP']);
+    if (dev.type === 'switch' && dev.layer3) tabs.push(...ROUTING_TABS, ['standby', 'Gateway สำรอง'], ['arp', 'ตาราง ARP']);
     if (dev.type === 'switch' || dev.type === 'router') tabs.splice(1, 0, ['terminal', 'คำสั่ง'], ['text', NL.Cli.savedState(dev) === 'changed' ? 'Config *' : 'Config']);
-    if (dev.type === 'router') tabs.push(['link', 'สายและความเร็ว'], ['near', 'เพื่อนบ้าน'], ['subs', 'Sub-interface'], ['routes', 'ตาราง Routing'], ['bgp', 'BGP'], ['standby', 'Gateway สำรอง'], ['acl', 'ACL'], ['zones', 'Firewall'], ['nat', 'NAT'], ['vpn', 'VPN'], ['ipv6', 'IPv6'], ['arp', 'ตาราง ARP']);
+    if (dev.type === 'router') tabs.push(['link', 'สายและความเร็ว'], ['near', 'เพื่อนบ้าน'], ['subs', 'Sub-interface'], ...ROUTING_TABS, ['bgp', 'BGP'], ['standby', 'Gateway สำรอง'], ['acl', 'ACL'], ['zones', 'Firewall'], ['nat', 'NAT'], ['vpn', 'VPN'], ['gre', 'GRE Tunnel'], ['ipv6', 'IPv6'], ['arp', 'ตาราง ARP']);
     if (NL.Mgmt.isManaged(dev)) tabs.push(['users', 'ผู้ใช้และรหัส'], ['remote', 'เข้าจากเครื่องอื่น'], ['monitor', 'Syslog NTP SNMP'], ['logs', 'บันทึก']);
     return tabs;
   }
@@ -1699,11 +1703,14 @@
     ['คำสั่ง', ['terminal', 'text']],
     ['ดูแลเครื่อง', MANAGE_TABS],
     ['ตาราง MAC', ['mac']],
-    ['เพิ่มเติม', ['near', 'channel', 'layer3', 'routes', 'standby', 'arp']],
+    ['ตาราง Routing', ROUTING_TABS.map(([key]) => key)],
+    ['เพิ่มเติม', ['near', 'channel', 'layer3', 'standby', 'arp']],
   ];
 
   // แท็บของ Router ที่อยู่ใต้แท็บ ตั้งค่า
   const ROUTER_SETUP = ['config', 'link', 'near'];
+  // แท็บแรกของกลุ่ม -> แท็บย่อยที่อยู่ด้วยกัน
+  const ROUTER_JOINED = { routes: ROUTING_TABS.map(([key]) => key), vpn: ['vpn', 'gre'] };
 
   /** [ชื่อแท็บ, [[key, ชื่อแท็บย่อย], ...]] ของอุปกรณ์ */
   function tabGroups(dev) {
@@ -1711,7 +1718,9 @@
     if (dev.type === 'router') {
       const setup = tabs.filter(([key]) => ROUTER_SETUP.includes(key));
       const care = tabs.filter(([key]) => MANAGE_TABS.includes(key));
-      return [[setup[0][1], setup], ...tabs.filter((tab) => !setup.includes(tab) && !care.includes(tab)).map((tab) => [tab[1], [tab]]), ['ดูแลเครื่อง', care]];
+      const joined = Object.entries(ROUTER_JOINED).flatMap(([first, keys]) => keys.filter((key) => key !== first));
+      const single = tabs.filter((tab) => !setup.includes(tab) && !care.includes(tab) && !joined.includes(tab[0]));
+      return [[setup[0][1], setup], ...single.map((tab) => [tab[1], ROUTER_JOINED[tab[0]] ? tabs.filter(([key]) => ROUTER_JOINED[tab[0]].includes(key)) : [tab]]), ['ดูแลเครื่อง', care]];
     }
     if (dev.type === 'server') {
       const own = dev.model === 'wlc'; // เครื่องที่เป็นตัวควบคุมโดยเฉพาะ มีแท็บของตัวเอง
@@ -1725,7 +1734,7 @@
     return SWITCH_TABS.map(([label, keys]) => {
       const inside = tabs.filter(([key]) => keys.includes(key));
       return [label + (inside.some(([, text]) => text.endsWith('*')) ? ' *' : ''), inside];
-    });
+    }).filter(([, inside]) => inside.length); // Routing มีเมื่อเปิด Layer 3
   }
 
   function openDeviceDialog(id) {
@@ -1788,6 +1797,10 @@
       channel: renderChannel,
       layer3: renderLayer3,
       routes: renderRoutes,
+      rports: routingView.renderPorts,
+      rshare: routingView.renderShare,
+      rpolicy: routingView.renderPolicy,
+      gre: routingView.renderGre,
       standby: renderStandby,
       bgp: renderBgp,
       ipv6: NL.isHost(dev) ? renderHostV6 : renderRouterV6,
@@ -3071,7 +3084,7 @@
     body.append(form, error);
     if (!dev.zones.length) return;
     body.append(el('div', { className: 'button-pair zone-list' }, dev.zones.map((zone) => smallButton(`ลบ ${zone}`, () => {
-      for (const slot of dev.ports.flatMap((p) => [p, ...p.subs])) if (slot.zone === zone) NL.setExtras(slot, { ...slot, zone: '' });
+      for (const slot of [...dev.ports.flatMap((p) => [p, ...p.subs]), ...dev.rt.tunnels]) if (slot.zone === zone) NL.setExtras(slot, { ...slot, zone: '' });
       save({ zones: dev.zones.filter((x) => x !== zone), zoneRules: dev.zoneRules.filter((x) => x.from !== zone && x.to !== zone) });
     }, true))));
 
@@ -3221,8 +3234,8 @@
     };
     const [form, error] = gridForm([
       ['action', 'ผล', '', dropdown([['deny', 'ห้าม'], ['permit', 'อนุญาต']], 'deny', 'ผล')],
-      ['proto', 'ชนิด', '', dropdown([['any', 'ทั้งหมด'], ['icmp', 'ICMP (Ping)'], ['http', 'HTTP (เว็บ รวม TCP)'], ['https', 'HTTPS (พอร์ต 443)'], ['dns', 'DNS'], ['dhcp', 'DHCP'], ['esp', 'ESP (VPN)'], ['ssh', 'SSH และ SFTP'], ['telnet', 'Telnet'], ['snmp', 'SNMP'], ['syslog', 'Syslog'], ['ntp', 'NTP'], ['tftp', 'TFTP'], ['radius', 'RADIUS'], ['tacacs', 'TACACS+']], 'any', 'ชนิด')],
-      ['port', 'เข้าทาง', '', dropdown([['-1', 'ทุกพอร์ต'], ...net.ifaces(dev).map((x) => [x.key, x.name])], '-1', 'เข้าทาง')],
+      ['proto', 'ชนิด', '', dropdown([['any', 'ทั้งหมด'], ['icmp', 'ICMP (Ping)'], ['http', 'HTTP (เว็บ รวม TCP)'], ['https', 'HTTPS (พอร์ต 443)'], ['dns', 'DNS'], ['dhcp', 'DHCP'], ['esp', 'ESP (VPN)'], ['gre', 'GRE (อุโมงค์)'], ['ssh', 'SSH และ SFTP'], ['telnet', 'Telnet'], ['snmp', 'SNMP'], ['syslog', 'Syslog'], ['ntp', 'NTP'], ['tftp', 'TFTP'], ['radius', 'RADIUS'], ['tacacs', 'TACACS+']], 'any', 'ชนิด')],
+      ['port', 'เข้าทาง', '', dropdown([['-1', 'ทุกพอร์ต'], ...net.ifaces(dev).filter((x) => !x.tunnel).map((x) => [x.key, x.name])], '-1', 'เข้าทาง')],
       ['src', 'ต้นทาง', '192.168.2.0/24'], ['dst', 'ปลายทาง', '192.168.3.0/24'],
     ], 'เพิ่ม', (v) => {
       const src = parse(v.src);
@@ -3270,7 +3283,7 @@
     const [form, error] = gridForm([
       ['action', 'ผล', '', dropdown([['deny', 'ห้าม'], ['permit', 'อนุญาต']], 'deny', 'ผลของกฎ IPv6')],
       ['proto', 'ชนิด', '', dropdown([['any', 'ทั้งหมด'], ['icmp', 'ICMPv6 (Ping)'], ['http', 'HTTP (เว็บ รวม TCP)'], ['https', 'HTTPS (พอร์ต 443)'], ['dns', 'DNS'], ['dhcp', 'DHCPv6']], 'any', 'ชนิดของกฎ IPv6')],
-      ['port', 'เข้าทาง', '', dropdown([['-1', 'ทุกพอร์ต'], ...net.ifaces(dev).map((x) => [x.key, x.name])], '-1', 'เข้าทางของกฎ IPv6')],
+      ['port', 'เข้าทาง', '', dropdown([['-1', 'ทุกพอร์ต'], ...net.ifaces(dev).filter((x) => !x.tunnel).map((x) => [x.key, x.name])], '-1', 'เข้าทางของกฎ IPv6')],
       ['src', 'ต้นทาง', '2001:db8:1::/64'], ['dst', 'ปลายทาง', '2001:db8:3::10'],
     ], 'เพิ่ม', (v) => {
       const parse = (value) => {
@@ -3389,7 +3402,7 @@
     const name = el('input', { id: 'f-name', value: dev.name, maxLength: 24, autocomplete: 'off', spellcheck: false });
     form.append(el('div', { className: 'name-row' }, [el('label', { htmlFor: 'f-name', textContent: 'ชื่ออุปกรณ์' }), name]));
     const inputs = [];
-    const ospf = dev.routing === 'ospf';
+    const ospf = NL.Routing.protocolsOf(net, dev).includes('ospf');
     const rows = dev.ports.map((port, index) => {
       const ip = el('input', { id: 'f-ip-' + index, value: port.ip, placeholder: `192.168.${index + 1}.254`, autocomplete: 'off', spellcheck: false });
       const mask = el('input', { id: 'f-mask-' + index, value: port.mask, autocomplete: 'off', spellcheck: false });
@@ -3461,7 +3474,7 @@
           error.textContent = `${portName} อยู่วงเดียวกับ ${dev.ports[clash].name} แต่ละพอร์ตต้องอยู่คนละวง`;
           return;
         }
-        const sub = net.ifaces(dev).find((x) => x.vlan && NL.subnetsOverlap(x.ip, x.mask, ip, mask));
+        const sub = net.ifaces(dev).find((x) => x.ip && (x.vlan || x.tunnel) && NL.subnetsOverlap(x.ip, x.mask, ip, mask));
         if (sub) {
           error.textContent = `${portName} อยู่วงเดียวกับ ${sub.name} แต่ละทางเข้าออกต้องอยู่คนละวง`;
           return;
@@ -3486,27 +3499,28 @@
 
   /* ---------- Router: ตาราง Routing ---------- */
   function renderRoutes(dev, body) {
-    const protocol = dropdown([['', 'ไม่ใช้'], ['rip', 'RIP (นับ Router ที่ผ่าน)'], ['ospf', 'OSPF (รวม Cost)']], dev.routing, 'แลกเส้นทางอัตโนมัติ');
+    const protocol = dropdown([['', 'ไม่ใช้'], ['rip', 'RIP (นับ Router ที่ผ่าน)'], ['ospf', 'OSPF (รวม Cost)'], ['eigrp', 'EIGRP (ความเร็วและความหน่วง)']], dev.routing, 'แลกเส้นทางอัตโนมัติ');
     protocol.id = 'r-protocol';
     protocol.addEventListener('change', () => {
       net.updateDevice(dev.id, { routing: protocol.value });
       renderDeviceDialog();
     });
     body.append(el('div', { className: 'routing-row' }, [el('label', { htmlFor: 'r-protocol', textContent: 'แลกเส้นทางอัตโนมัติ' }), protocol]));
-    if (dev.routing) {
+    const used = NL.Routing.protocolsOf(net, dev);
+    if (used.length) {
       const names = [...new Set(dev.neighbors.map((x) => net.devices.get(x.id).name))];
       body.append(el('p', {
         className: 'muted learner-note',
         textContent: names.length
-          ? `เพื่อนบ้าน: ${names.join(', ')}  ${dev.border ? 'เครื่องนี้เป็น ABR ต่อ Area อื่นเข้ากับ Area 0  ' : ''}ประกาศเฉพาะวงที่ต่อตรงและที่เรียนรู้มา ไม่รวม Static Route`
-          : `ยังไม่มีเพื่อนบ้าน Router อีกฝั่งต้องเปิด ${dev.routing.toUpperCase()} และอยู่วงเดียวกัน (Subnet Mask ตรงกัน)`,
+          ? `เพื่อนบ้าน: ${names.join(', ')}  ${dev.border ? 'เครื่องนี้เป็น ABR ต่อ Area อื่นเข้ากับ Area 0  ' : ''}ประกาศเฉพาะวงที่ต่อตรงและที่เรียนรู้มา ถ้าจะให้รวม Static Route หรือโปรโตคอลอื่น ตั้งที่ “แลกและรวมเส้นทาง”`
+          : `ยังไม่มีเพื่อนบ้าน Router อีกฝั่งต้องเปิด ${used.map((x) => x.toUpperCase()).join(' หรือ ')} และอยู่วงเดียวกัน (Subnet Mask ตรงกัน)`,
       }));
       if (dev.strangers.length) {
         body.append(el('ul', { className: 'port-issues' }, dev.strangers.map((x) => el('li', {}, [el('span', { textContent: `${net.devices.get(x.id).name} (${x.ip}) ยังไม่เป็นเพื่อนบ้าน: ${x.why}` })]))));
       }
       const spots = net.ifaces(dev).filter((x) => x.ip);
       if (spots.length) {
-        const ospf = dev.routing === 'ospf';
+        const ospf = used.includes('ospf');
         const setExtra = (iface, values) => {
           const slot = slotFor(dev, iface);
           NL.setExtras(slot, { ...slot, ...values });
@@ -3524,7 +3538,7 @@
               toast(`Area ต้องเป็นเลข 0 ถึง ${NL.MAX_AREA}`, 'error');
             }
           });
-          return [x.name, `${x.ip}/${NL.prefixLength(x.mask)}`, ...(ospf ? [area] : []), quiet];
+          return [x.name, `${x.ip}/${NL.prefixLength(x.mask)}`, ...(ospf ? [NL.Routing.protocolOf(dev, x) === 'ospf' ? area : '-'] : []), quiet];
         })));
         body.append(el('p', { className: 'muted learner-note', textContent: `Passive = ยังประกาศวงนี้ให้คนอื่น แต่ไม่คุยกับใครทางพอร์ตนี้ เหมาะกับพอร์ตที่มีแต่เครื่องผู้ใช้${ospf ? ' ส่วน Area ของสองฝั่งต้องตรงกัน และ Area อื่นต้องต่อกับ Area 0' : ''}` }));
       }
@@ -3543,9 +3557,11 @@
           action.append(remove);
         }
         const origin = {
-          connected: 'ต่อตรง', static: 'Static', rip: `RIP (${route.metric} hop)`, ospf: `OSPF${route.inter ? ' ข้าม Area' : ''} (Cost ${route.metric})`, bgp: `BGP (AS ${(route.path || []).join(' ')})`,
+          connected: 'ต่อตรง', static: `Static${route.track ? ` (IP SLA ${route.track})` : ''}`, rip: `RIP (${route.metric} hop)`, ospf: `OSPF${route.inter ? ' ข้าม Area' : ''}${route.ext ? ' จากนอก' : ''} (Cost ${route.metric})`,
+          eigrp: `EIGRP${route.ext ? ' จากนอก' : ''} (Metric ${route.metric})`, bgp: `BGP (AS ${(route.path || []).join(' ')})`,
         }[route.kind];
-        const state = route.best ? '' : route.active ? ' (สำรอง)' : ' (ใช้ไม่ได้)';
+        const failed = route.kind === 'static' && route.track && !net.trackOf(dev, route).up;
+        const state = route.drop ? ' (วงรวม ทิ้งข้อมูลที่ไม่มีวงย่อยรับ)' : failed ? ' (IP SLA ไม่ผ่าน)' : route.best ? '' : route.active ? ' (สำรอง)' : ' (ใช้ไม่ได้)';
         return el('tr', {}, [
           el('td', { className: 'mono', textContent: `${route.dest}/${NL.prefixLength(route.mask)}` }),
           el('td', { className: 'mono', textContent: route.via || '-' }),
@@ -3553,7 +3569,7 @@
           el('td', {
             className: route.best ? '' : route.active ? 'muted' : 'off',
             textContent: origin + state,
-            title: route.best ? '' : route.active ? 'ใช้เมื่อทางที่ Distance น้อยกว่าใช้ไม่ได้' : 'พอร์ตยังไม่ได้ต่อสายหรือปิดอยู่ หรือไปไม่ถึง Next Hop',
+            title: route.best ? '' : route.active ? 'ใช้เมื่อทางที่ Distance น้อยกว่าใช้ไม่ได้' : failed ? net.trackOf(dev, route).why : 'พอร์ตยังไม่ได้ต่อสายหรือปิดอยู่ หรือไปไม่ถึง Next Hop',
           }),
           el('td', { className: 'mono', textContent: String(route.distance) }),
           action,
@@ -3575,6 +3591,12 @@
     const mask = add('Subnet Mask', 'r-mask', '255.255.255.0');
     const via = add('Next Hop', 'r-via', '10.0.0.2');
     const far = add('Distance', 'r-distance', '1');
+    const track = dropdown([['', 'ใช้เสมอ'], ...dev.rt.slas.map((x) => [String(x.id), `IP SLA ${x.id} (${x.target || 'ยังไม่ตั้ง'})`])], '', 'ใช้เมื่อ IP SLA ผ่าน');
+    track.id = 'r-track';
+    if (dev.rt.slas.length) {
+      form.classList.add('tracked');
+      form.append(el('label', {}, ['ใช้เมื่อ IP SLA ผ่าน', track]));
+    }
     const error = el('div', { className: 'form-error' });
     error.setAttribute('role', 'alert');
     form.append(el('button', { type: 'submit', className: 'primary', textContent: 'เพิ่ม' }));
@@ -3595,6 +3617,7 @@
         else if (dev.routes.some((x) => x.dest === route.dest && x.mask === route.mask && (x.distance || 1) === (Number(far.value) || 1))) error.textContent = 'มีเส้นทางไปวงนี้อยู่แล้ว ลบของเดิมก่อน หรือใส่ Distance ให้ต่างกันเพื่อทำเป็นทางสำรอง';
         else {
           if (Number(far.value) > 1) route.distance = Number(far.value);
+          if (track.value) route.track = Number(track.value);
           net.updateDevice(dev.id, { routes: [...dev.routes, route] });
           renderDeviceDialog();
         }
@@ -3602,12 +3625,13 @@
     });
     body.append(form, error, el('p', {
       className: 'muted',
-      textContent: 'ใส่ 0.0.0.0 ทั้งวงปลายทางและ Subnet Mask เพื่อสร้าง Default Route สำหรับทุกวงที่ไม่อยู่ในตาราง ถ้ามีสองทางไปวงเดียวกัน ทางที่ Distance น้อยกว่าถูกใช้ก่อน (Static = 1, BGP = 20, OSPF = 110, RIP = 120)',
+      textContent: 'ใส่ 0.0.0.0 ทั้งวงปลายทางและ Subnet Mask เพื่อสร้าง Default Route สำหรับทุกวงที่ไม่อยู่ในตาราง ถ้ามีสองทางไปวงเดียวกัน ทางที่ Distance น้อยกว่าถูกใช้ก่อน (Static = 1, BGP = 20, EIGRP = 90, OSPF = 110, RIP = 120)',
     }));
   }
 
-  /** ช่องที่เก็บค่าจริงของทางเข้าออก: พอร์ต, Sub-interface หรือ VLAN ของ Switch */
+  /** ช่องที่เก็บค่าจริงของทางเข้าออก: พอร์ต, Sub-interface, อุโมงค์ หรือ VLAN ของ Switch */
   function slotFor(dev, iface) {
+    if (iface.tunnel) return NL.Routing.tunnelSlot(dev, iface.name);
     if (iface.svi) return dev.svis.find((x) => x.vlan === iface.vlan);
     const port = dev.ports[iface.port];
     return iface.vlan ? port.subs.find((x) => x.vlan === iface.vlan) : port;
@@ -3616,7 +3640,7 @@
   /* ---------- Gateway สำรอง ---------- */
   function renderStandby(dev, body) {
     body.append(el('p', { className: 'muted learner-note', textContent: 'Router หลายตัวใช้ IP ร่วมกันเป็น Default Gateway ตัวหลักเป็นคนตอบ ถ้าตัวหลักล่ม ตัวสำรองจะรับช่วงต่อเอง (หลักการเดียวกับ HSRP และ VRRP)' }));
-    const spots = net.ifaces(dev).filter((x) => x.ip);
+    const spots = net.ifaces(dev).filter((x) => x.ip && !x.tunnel);
     if (!spots.length) {
       body.append(el('p', { className: 'muted', textContent: 'ตั้ง IP ให้พอร์ตก่อน' }));
       return;
@@ -3691,7 +3715,10 @@
     });
     asForm.id = 'bgp-as';
     asForm.elements.as.value = bgp.as || '';
-    if (bgp.as) asForm.append(smallButton('ปิด BGP', () => save({ as: 0, peers: [], networks: [] }), true));
+    if (bgp.as) asForm.append(smallButton('ปิด BGP', () => {
+      NL.Routing.stop(net, dev, 'bgp');
+      renderDeviceDialog();
+    }, true));
     body.append(asForm, asError);
     if (!bgp.as) return;
 
@@ -3807,7 +3834,7 @@
       body.append(el('p', { className: 'muted learner-note', textContent: names.length ? `เพื่อนบ้าน: ${names.join(', ')}  ใช้ Area, Cost และ Passive ค่าเดียวกับ OSPF ของ IPv4` : 'ยังไม่มีเพื่อนบ้าน Router อีกฝั่งต้องเปิด OSPFv3 และมีที่อยู่ IPv6 ที่พอร์ตนั้น' }));
       if (dev.strangers6.length) body.append(el('ul', { className: 'port-issues' }, dev.strangers6.map((x) => el('li', {}, [el('span', { textContent: `${net.devices.get(x.id).name} ยังไม่เป็นเพื่อนบ้าน: ${x.why}` })]))));
     }
-    const spots = net.ifaces(dev);
+    const spots = net.ifaces(dev).filter((x) => !x.tunnel);
     const box = (value, placeholder, label) => textInput(value, label, { placeholder, className: 'mono' });
     const inputs = spots.map((x) => ({
       addr: box(x.ip6 ? `${x.ip6}/${x.prefix6}` : '', '2001:db8:1::1/64', `IPv6 ของ ${x.name}`),
@@ -5653,6 +5680,40 @@
     };
   }
 
+  /** แล็บของบทเรียนที่ตั้งค่าให้ครบแล้ว  edit(หาอุปกรณ์จาก id) */
+  function solvedLab(id, edit) {
+    const lab = NL.LESSONS.find((x) => x.id === id).lab();
+    edit((key) => lab.devices.find((d) => d.id === key));
+    return lab;
+  }
+
+  const demoEigrp = () => solvedLab('eigrp-start', (at) => ['r0', 'r1', 'r2'].forEach((id) => Object.assign(at(id), { routing: 'eigrp', rt: { as: 100 } })));
+  const demoShare = () => solvedLab('redistribute', (at) => {
+    at('mid').ports[1].igp = 'rip';
+    at('mid').rt = { redistribute: [{ from: 'rip', to: 'ospf' }, { from: 'ospf', to: 'rip', metric: 2 }] };
+  });
+  const demoDr = () => solvedLab('ospf-dr', (at) => {
+    for (const [id, ospfPriority] of [['r0', 100], ['r1', 1], ['r2', 0]]) Object.assign(at(id).ports[0], { ospfPriority, ospfKey: 'lab-ospf' });
+  });
+  const demoStub = () => solvedLab('ospf-stub', (at) => {
+    at('br').rt = { stubs: [{ area: 1 }] };
+    at('abr').rt = { stubs: [{ area: 1, total: true }] };
+  });
+  const demoPolicy = () => solvedLab('policy-route', (at) => {
+    at('r0').rt = { policies: [{ seq: 10, port: '', src: '192.168.2.0', srcMask: LAN_MASK, dst: '0.0.0.0', dstMask: '0.0.0.0', proto: 'any', via: '10.0.2.2' }] };
+  });
+  const demoGre = () => solvedLab('gre-site', (at) => {
+    for (const [id, ip, dest] of [['r0', '172.16.0.1', '198.51.100.2'], ['r1', '172.16.0.2', '203.0.113.2']]) {
+      at(id).routing = 'ospf';
+      at(id).ports[1].igp = 'off';
+      at(id).rt = { tunnels: [{ id: 1, ip, mask: '255.255.255.252', source: 'lan2', dest }] };
+    }
+  });
+  const demoSla = () => solvedLab('sla-backup', (at) => {
+    at('r0').rt = { slas: [{ id: 1, target: '10.0.3.2' }] };
+    at('r0').routes[0].track = 1;
+  });
+
   /** โทรศัพท์ IP รับไฟจากสาย และ STP ที่แบ่งงานให้สายสองเส้น */
   function demoVoice() {
     const trunk = { mode: 'trunk' };
@@ -5697,6 +5758,13 @@
     { title: 'Switch Layer 3', about: 'VLAN คุยข้ามกันผ่าน Switch ตัวเดียวโดยไม่ใช้ Router', make: demoLayer3, tip: 'ลองพิมพ์ tracert 192.168.20.1 ที่ Sales1 แล้วดูแท็บเพิ่มเติม เลือก Layer 3 ของ CoreSwitch' },
     { title: 'running-config และ startup-config', about: 'BranchB ถูกแก้ค่าโดยไม่ได้บันทึก รีบูตแล้วกลับมาใช้ได้', make: demoConfig, tip: 'PC0 Ping ไป PC1 ไม่ได้ เปิดแท็บ Config ของ BranchB เลือก “เทียบสองชุด” แล้วลองรีบูต' },
     { title: 'OSPF หลาย Area', about: 'แบ่งเครือข่ายเป็น 3 Area โดยต่อผ่าน Area 0', make: demoAreas, tip: 'เปิดแท็บตาราง Routing ของ BranchA ดูเส้นทาง “ข้าม Area” แล้วลองเปลี่ยน Area ของ lan2' },
+    { title: 'EIGRP เลือกทางที่เร็วกว่า', about: 'สายตรงช้าแค่ 10 Mbps EIGRP จึงพาอ้อมไปทางที่เร็วกว่า', make: demoEigrp, tip: 'พิมพ์ tracert 192.168.3.1 ที่ PC0 แล้วลบสายไป Router2 ดูการเปลี่ยนทาง' },
+    { title: 'แลกเส้นทางข้ามโปรโตคอล', about: 'Border นำวงของ RIP เข้า OSPF และนำวงของ OSPF เข้า RIP', make: demoShare, tip: 'เปิดแท็บตาราง Routing ของ HQ ดูวงที่ขึ้นว่าจากนอก' },
+    { title: 'OSPF: DR และรหัสยืนยัน', about: 'Router สามตัวบน Switch เดียวกันเลือกตัวกลางของวง', make: demoDr, tip: 'เปิดโปรโตคอลรายพอร์ตของ BranchB แล้วลองเปลี่ยน Priority ของ Core เป็น 0' },
+    { title: 'OSPF: Stub Area', about: 'Branch เก็บแค่ Default Route แทนวงทั้งหมดของ Area อื่น', make: demoStub, tip: 'เทียบตาราง Routing ของ Branch กับ ABR' },
+    { title: 'Policy Routing แยกทางตามแผนก', about: 'พนักงานออกทางเร็ว แขกออกทางช้า ทั้งที่ปลายทางเดียวกัน', make: demoPolicy, tip: 'พิมพ์ tracert 198.51.100.10 ที่ StaffPC และ GuestPC แล้วเทียบกัน' },
+    { title: 'GRE Tunnel ข้ามอินเทอร์เน็ต', about: 'สองสาขาคุยกันในซอง GRE และใช้ OSPF ข้ามอุโมงค์', make: demoGre, tip: 'Ping จาก PC0 ไป PC1 แล้วเปิดดูชั้นข้อมูลของแพ็กเก็ตช่วงที่ผ่าน ISP' },
+    { title: 'IP SLA สลับไปทางสำรองเอง', about: 'ตรวจเลยไปหลังผู้ให้บริการ ถ้าไปไม่ถึงให้ใช้อีกทาง', make: demoSla, tip: 'ลบสายระหว่าง MainISP กับ WebRouter แล้ว Ping จาก PC0 อีกครั้ง' },
     { title: 'Gateway สำรอง', about: 'Router สองตัวใช้ IP ร่วมกัน ตัวหนึ่งล่มอีกตัวทำงานแทน', make: demoStandby, tip: 'Ping จาก PC0 ไป Server0 แล้วลบ GatewayA ทิ้งและ Ping อีกครั้ง กด Ctrl+Z เพื่อเอากลับมา' },
     { title: 'BGP ระหว่างองค์กร', about: '3 องค์กรแลกเส้นทางกันและเลือกทางที่ผ่าน AS น้อยที่สุด', make: demoBgp, tip: 'พิมพ์ tracert 192.168.2.1 ที่ PC0 แล้วลบสายระหว่าง AS65001 กับ AS65002 และลองอีกครั้ง' },
     { title: 'จอง IP และกันช่วงใน DHCP', about: 'เครื่องพิมพ์ได้ IP เดิมเสมอ และมี IP ที่กันไว้ไม่แจก', make: demoReserve, tip: 'รอทุกเครื่องได้ IP แล้วเปิดแท็บ DHCP ของ Server0 เทียบกับ IP ที่แต่ละเครื่องได้' },

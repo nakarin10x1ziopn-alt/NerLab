@@ -36,16 +36,17 @@
   }
 
   const portLines = (port) => [...(port.desc ? [` description ${port.desc}`] : []), ...(port.off ? [' shutdown'] : [])];
-  const addressLines = (x, routing) => [
+  const addressLines = (x, dev) => [
     ...(x.ip ? [` ip address ${x.ip} ${x.mask}`] : []),
     ...(x.nat ? [` ip nat ${x.nat}`] : []),
     ...(x.helper ? [` ip helper-address ${x.helper}`] : []),
     ...(x.area ? [` ip ospf 1 area ${x.area}`] : []),
-    ...(x.passive && !routing ? [' ip ospf passive-interface'] : []),
+    ...(x.passive && !dev.routing ? [' ip ospf passive-interface'] : []),
     ...(x.standby ? standbyLines(x.standby) : []),
     ...(x.ip6 ? [` ipv6 address ${x.ip6}/${x.prefix6}`] : []),
     ...(x.helper6 ? [` ipv6 dhcp relay destination ${x.helper6}`] : []),
     ...(x.zone ? [` zone-member security ${x.zone}`] : []),
+    ...NL.Routing.ifaceCliLines(dev, x),
   ];
   const standbyLines = ({ group, ip, priority, preempt }) => [
     ` standby ${group}${ip ? ` ip ${ip}` : ''}`,
@@ -74,7 +75,7 @@
   /** ชื่อทางเข้าออกที่เป็น Passive */
   const passiveNames = (dev) => (dev.type === 'switch'
     ? dev.svis.filter((x) => x.passive).map((x) => 'vlan' + x.vlan)
-    : dev.ports.flatMap((p) => [...(p.passive ? [p.name] : []), ...p.subs.filter((x) => x.passive).map((x) => `${p.name}.${x.vlan}`)]));
+    : [...dev.ports.flatMap((p) => [...(p.passive ? [p.name] : []), ...p.subs.filter((x) => x.passive).map((x) => `${p.name}.${x.vlan}`)]), ...dev.rt.tunnels.filter((x) => x.passive).map((x) => NL.Routing.tunnelName(x.id))]);
 
   /** ค่าทั้งหมดของเครื่อง วางกลับเข้าเครื่องเปล่าแล้วต้องได้ค่าเดิม ถ้าเพิ่มค่าตั้งใหม่ต้องเพิ่มที่นี่ด้วย */
   function config(dev) {
@@ -88,7 +89,7 @@
       if (dev.poeBudget !== NL.L2.POE_BUDGET) parts.push([`power inline budget ${dev.poeBudget}`]);
       for (const x of dev.vlans) parts.push([`vlan ${x.vlan}`, ` name ${x.name}`]);
       for (const port of dev.ports) parts.push([`interface ${port.name}`, ...switchPortLines(port), ...NL.L2.cliLines(dev, port), ...portLines(port)]);
-      for (const x of dev.svis) parts.push([`interface vlan${x.vlan}`, ...addressLines(x, dev.routing)]);
+      for (const x of dev.svis) parts.push([`interface vlan${x.vlan}`, ...addressLines(x, dev)]);
       if (dev.layer3) parts.push(['ip routing']);
       const guards = [
         ...(dev.snooping.vlans ? [`ip dhcp snooping vlan ${dev.snooping.vlans}`] : []),
@@ -101,16 +102,19 @@
       if (dev.zones.length) parts.push(dev.zones.map((x) => `zone security ${x}`));
       for (const port of dev.ports) {
         const extra = port.cost !== 10 ? [` ip ospf cost ${port.cost}`] : [];
-        parts.push([`interface ${port.name}`, ...addressLines(port, dev.routing), ...extra, ...NL.Wifi.cliLines(dev, port), ...NL.L2.cliLines(dev, port), ...portLines(port)]);
-        for (const x of port.subs) parts.push([`interface ${port.name}.${x.vlan}`, ` encapsulation dot1q ${x.vlan}`, ...addressLines(x, dev.routing)]);
+        parts.push([`interface ${port.name}`, ...addressLines(port, dev), ...extra, ...NL.Wifi.cliLines(dev, port), ...NL.L2.cliLines(dev, port), ...portLines(port)]);
+        for (const x of port.subs) parts.push([`interface ${port.name}.${x.vlan}`, ` encapsulation dot1q ${x.vlan}`, ...addressLines(x, dev)]);
       }
+      for (const x of dev.rt.tunnels) parts.push([`interface ${NL.Routing.tunnelName(x.id)}`, ...addressLines(x, dev), ...NL.Routing.tunnelCliLines(x)]);
     }
-    if (dev.routing) parts.push([dev.routing === 'ospf' ? 'router ospf 1' : 'router rip', ...passiveNames(dev).map((name) => ` passive-interface ${name}`)]);
+    parts.push(...NL.Routing.routerParts(dev, passiveNames(dev)));
     if (!isSwitch && dev.bgp.as) {
-      parts.push([`router bgp ${dev.bgp.as}`, ...dev.bgp.peers.map((x) => ` neighbor ${x.ip} remote-as ${x.as}`), ...dev.bgp.networks.map((x) => ` network ${x.dest} mask ${x.mask}`)]);
+      parts.push([`router bgp ${dev.bgp.as}`, ...dev.bgp.peers.map((x) => ` neighbor ${x.ip} remote-as ${x.as}`), ...dev.bgp.networks.map((x) => ` network ${x.dest} mask ${x.mask}`), ...NL.Routing.redistributeLines(dev, 'bgp')]);
     }
     parts.push(...NL.Mgmt.cliParts(dev));
-    if (dev.routes.length) parts.push(dev.routes.map((x) => `ip route ${x.dest} ${x.mask} ${x.via}${x.distance ? ` ${x.distance}` : ''}`));
+    parts.push(...NL.Routing.slaParts(dev));
+    if (dev.routes.length) parts.push(dev.routes.map((x) => `ip route ${x.dest} ${x.mask} ${x.via}${x.distance ? ` ${x.distance}` : ''}${x.track ? ` track ${x.track}` : ''}`));
+    parts.push(...NL.Routing.policyParts(dev));
     if (!isSwitch) {
       if (dev.routing6) parts.push(['ipv6 router ospf 1']);
       const pairs = [...new Set(dev.zoneRules.map((x) => `${x.from} ${x.to}`))];
@@ -224,6 +228,7 @@
     const lines = String(text).split(/\r?\n/);
     for (const [index, raw] of lines.slice(0, LINE_LIMIT).entries()) {
       const line = raw.trim();
+      if (line === '!') session.mode = 'config'; // จบหัวข้อ บรรทัดต่อไปเป็นค่าของทั้งเครื่อง เช่น radius-server ไม่ใช่ของพอร์ตก่อนหน้า
       if (!line || line.startsWith('!') || line.startsWith('#')) continue;
       if (/^(end|exit|enable|configure terminal|conf t|building configuration.*|current configuration.*)$/i.test(line)) {
         session.mode = 'config';
@@ -272,6 +277,7 @@
     .replace(/set port \S+ security clear/g, 'no switchport port-security mac-address')
     .replace(/set port \S+ security max/g, 'switchport port-security maximum')
     .replace(/set layer3 on/g, 'ip routing')
+    .replace(/set bgp <เลข AS>/g, 'router bgp <AS>')
     .replace(/remove route/g, 'no ip route')
     .replace(/remove static/g, 'no ip nat inside source static')
     .replace(/ตั้งด้วย set standby/g, 'ตั้งที่พอร์ตด้วย standby 1 ip <ip ร่วม>')
@@ -281,7 +287,6 @@
     .replace(/set zone <พอร์ต>/g, 'zone-member security ที่พอร์ต เช่น')
     .replace(/add policy <Zone> to <Zone> any/g, 'zone-pair security <ชื่อ> source <Zone> destination <Zone> แล้ว inspect any')
     .replace(/set ip (\S+) <ip>\/<prefix>/g, 'ip address ที่ interface $1')
-    .replace(/set bgp <เลข AS>/g, 'router bgp <AS>')
     .replace(/add peer <ip> as <AS>/g, 'neighbor <ip> remote-as <AS>');
 
   /** เรียกคำสั่งแบบเดิม เงียบเมื่อสำเร็จเหมือนเครื่องจริง และบอกเฉพาะสิ่งที่ต้องระวัง */
@@ -333,7 +338,9 @@
       const plain = part.match(/^(p|lan)(\d{1,2})(?:-(?:p|lan)?(\d{1,2}))?$/);
       // ชื่อพอร์ตของเครื่องจริง: Switch เริ่มที่ 0/1 ส่วน Router เริ่มที่ 0/0
       const other = part.match(/^(?:g|gi|gigabitethernet|f|fa|fastethernet)0\/(\d{1,2})(?:-(\d{1,2}))?$/);
-      if (radio && (part === radio.name || part === 'dot11radio0')) add(radio.name);
+      const tunnel = part.match(/^tunnel(\d{1,3})$/);
+      if (tunnel && !isSwitch) add(`tunnel${number(tunnel[1], 1, 255, 'เลขอุโมงค์')}`);
+      else if (radio && (part === radio.name || part === 'dot11radio0')) add(radio.name);
       else if (svi && isSwitch) add(`vlan${number(svi[1], 1, 4094, 'VLAN')}`);
       else if (sub && !isSwitch) add(`${real(sub[1] ? Number(sub[1]) - 1 : Number(sub[2]))}.${number(sub[3], 2, 4094, 'VLAN')}`);
       else if ((plain && (plain[1] === 'p') === isSwitch) || other) {
@@ -348,13 +355,23 @@
     return names;
   }
 
-  const kindOf = (dev, name) => (dev.type === 'switch' ? (name.startsWith('vlan') ? 'svi' : 'sport') : name.includes('.') ? 'rsub' : 'rport');
+  const kindOf = (dev, name) => (dev.type === 'switch' ? (name.startsWith('vlan') ? 'svi' : 'sport') : name.startsWith('tunnel') ? 'rtun' : name.includes('.') ? 'rsub' : 'rport');
   const portOf = (dev, name) => dev.ports.find((p) => p.name === name);
+
+  /** แก้ค่าของ Routing เพิ่มเติม (routing.js) ค่าผิดให้ขึ้นข้อความแบบคำสั่งอื่น */
+  function routing(cx, key, words, remove) {
+    try {
+      NL.Routing.edit(cx.net, cx.dev, key, words.map(String), remove);
+    } catch (err) {
+      fail(reword(err.message));
+    }
+  }
 
   function openInterface(cx, value, many) {
     const targets = interfaces(cx.dev, value, many);
     const kinds = new Set(targets.map((name) => kindOf(cx.dev, name)));
     if (kinds.size > 1) fail('ช่วงเดียวกันต้องเป็นพอร์ตชนิดเดียวกัน');
+    if (kinds.has('rtun') && !NL.Routing.tunnelSlot(cx.dev, targets[0])) routing(cx, 'tunnel', [targets[0].slice(6)]);
     Object.assign(cx.session, { mode: [...kinds][0], targets });
   }
 
@@ -372,12 +389,16 @@
   const setPort = (...words) => each((cx, name, p) => old(cx, 'set', 'port', name, ...words.map((x) => (typeof x === 'function' ? x(p) : x))));
 
   function setRoute(cx, rest, remove) {
-    const [dest, mask, via, far, extra] = rest.split(/\s+/);
-    if (!mask || (!via && !remove) || extra !== undefined) fail('วิธีใช้: ip route <วง> <mask> <next-hop> [distance] เช่น ip route 192.168.3.0 255.255.255.0 10.0.0.2');
+    const words = rest.toLowerCase().split(/\s+/);
+    const tracked = words.indexOf('track');
+    const track = tracked < 0 ? 0 : number(words[tracked + 1] || '', 1, 255, 'เลข IP SLA');
+    if (tracked >= 0) words.splice(tracked, 2);
+    const [dest, mask, via, far, extra] = words;
+    if (!mask || (!via && !remove) || extra !== undefined) fail('วิธีใช้: ip route <วง> <mask> <next-hop> [distance] [track <เลข IP SLA>] เช่น ip route 192.168.3.0 255.255.255.0 10.0.0.2');
     if (NL.parseIp(dest) === null || !NL.isValidRouteMask(mask)) fail('วงปลายทางหรือ Subnet Mask ไม่ถูกต้อง');
     const cleanMask = NL.ipToStr(NL.parseIp(mask));
     const distance = far === undefined ? 1 : number(far, 1, 254, 'Distance');
-    const route = { dest: NL.networkOf(dest, cleanMask), mask: cleanMask, via: via ? ip4(via, 'Next Hop') : '', ...(distance > 1 ? { distance } : {}) };
+    const route = { dest: NL.networkOf(dest, cleanMask), mask: cleanMask, via: via ? ip4(via, 'Next Hop') : '', ...(distance > 1 ? { distance } : {}), ...(track ? { track } : {}) };
     const same = (x) => x.dest === route.dest && x.mask === route.mask;
     const { dev } = cx;
     if (remove) {
@@ -391,7 +412,7 @@
     if (twin) fail(`มีเส้นทางไปวงนี้ผ่าน ${twin.via} อยู่แล้ว ลบก่อนด้วย no ip route ${route.dest} ${route.mask} หรือใส่ distance ต่อท้ายให้ต่างกันเพื่อทำเป็นทางสำรอง`);
     if (cx.net.ipsOf(dev).includes(route.via)) fail('Next Hop ต้องเป็นของ Router ตัวถัดไป ไม่ใช่ของตัวเอง');
     const at = dev.routes.findIndex((x) => same(x) && x.via === route.via);
-    if (at >= 0 && (dev.routes[at].distance || 1) === distance) return;
+    if (at >= 0 && (dev.routes[at].distance || 1) === distance && (dev.routes[at].track || 0) === track) return;
     update(cx, { routes: at >= 0 ? dev.routes.map((x, i) => (i === at ? route : x)) : [...dev.routes, route] });
     if (!cx.net.ifaces(dev).some((x) => x.ip && NL.sameSubnet(x.ip, route.via, x.mask))) cx.print('Next Hop ยังไม่อยู่วงเดียวกับพอร์ตใดของเครื่องนี้ เส้นทางนี้จึงยังไม่ทำงาน');
   }
@@ -501,7 +522,7 @@
 
   const CONFIG = 'config';
   const PORTS = 'sport rport';
-  const IFACES = 'sport svi rport rsub';
+  const IFACES = 'sport svi rport rsub rtun';
   const BOTH = 'exec priv';
 
   /** ถามต่อในหน้าคำสั่ง  secret = ไม่แสดงสิ่งที่พิมพ์ */
@@ -580,11 +601,19 @@
   on(BOTH, 'show ipv6 route', 'ตาราง Routing', show('routes'), 'router');
   on(BOTH, 'show ip ospf neighbor', 'เพื่อนบ้านที่แลกเส้นทาง', show('neighbors'));
   on(BOTH, 'show ip ospf interface brief', 'Area, Cost และ Passive ของแต่ละพอร์ต', (cx) => {
-    if (cx.dev.routing !== 'ospf') fail('ยังไม่ได้เปิด OSPF');
+    if (!NL.Routing.protocolsOf(cx.net, cx.dev).includes('ospf')) fail('ยังไม่ได้เปิด OSPF');
     cx.print(`${'Port'.padEnd(11)}${'Area'.padEnd(7)}${'Cost'.padEnd(7)}${'Passive'.padEnd(9)}Neighbors`);
-    for (const x of cx.net.ifaces(cx.dev).filter((i) => i.ip)) cx.print(`${x.name.padEnd(11)}${String(x.area).padEnd(7)}${String(x.cost).padEnd(7)}${(x.passive ? 'yes' : 'no').padEnd(9)}${cx.dev.neighbors.filter((n) => n.key === x.key).length}`);
+    for (const x of cx.net.ifaces(cx.dev).filter((i) => i.ip && NL.Routing.protocolOf(cx.dev, i) === 'ospf')) cx.print(`${x.name.padEnd(11)}${String(x.area).padEnd(7)}${String(x.cost).padEnd(7)}${(x.passive ? 'yes' : 'no').padEnd(9)}${cx.dev.neighbors.filter((n) => n.key === x.key).length}`);
     if (cx.dev.border) cx.print('เครื่องนี้เป็น ABR ต่อ Area อื่นเข้ากับ Area 0');
   });
+  on(BOTH, 'show ip ospf interface', 'DR และ BDR ของแต่ละพอร์ต', show('dr'));
+  on(BOTH, 'show ip protocols', 'โปรโตคอลที่ใช้และสิ่งที่รับมาประกาศ', show('protocols'));
+  on(BOTH, 'show ip eigrp neighbors', 'เพื่อนบ้านที่แลกเส้นทาง', show('neighbors'));
+  on(BOTH, 'show ip eigrp topology', 'Successor และทางสำรองของ EIGRP', show('topology'));
+  on(BOTH, 'show ip sla statistics', 'ผลตรวจของ IP SLA', show('sla'));
+  on(BOTH, 'show track', 'ผลตรวจของ IP SLA', show('sla'));
+  on(BOTH, 'show route-map', 'Policy Routing', show('pbr'));
+  on(BOTH, 'show interfaces tunnel', 'สถานะของอุโมงค์ GRE', show('tunnel'), 'router');
   on(BOTH, 'show standby', 'สถานะ Gateway สำรอง', show('standby'));
   on(BOTH, 'show standby brief', 'สถานะ Gateway สำรอง', show('standby'));
   on(BOTH, 'show vrrp', 'สถานะ Gateway สำรอง', show('standby'));
@@ -689,41 +718,148 @@
   on(CONFIG, 'hostname <ชื่อ...>', 'ชื่อเครื่อง', (cx, p) => update(cx, { name: nameOf(p['ชื่อ']) }));
   on(CONFIG, 'interface range <พอร์ต...>', 'เลือกหลายพอร์ต เช่น p1-4,p7', (cx, p) => openInterface(cx, p['พอร์ต'], true));
   on(CONFIG, 'interface <พอร์ต...>', 'เลือกพอร์ตที่จะตั้งค่า', (cx, p) => openInterface(cx, p['พอร์ต'], false));
-  on(CONFIG, 'no interface <พอร์ต...>', 'ลบ Sub-interface หรือ IP ของ VLAN', async (cx, p) => {
+  on(CONFIG, 'no interface <พอร์ต...>', 'ลบ Sub-interface, อุโมงค์ หรือ IP ของ VLAN', async (cx, p) => {
     const [name] = interfaces(cx.dev, p['พอร์ต'], false);
+    if (kindOf(cx.dev, name) === 'rtun') {
+      routing(cx, 'tunnel', [name], true);
+      return;
+    }
     if (!['svi', 'rsub'].includes(kindOf(cx.dev, name))) fail('ลบพอร์ตจริงไม่ได้ ถ้าต้องการปิดใช้ shutdown');
     await old(cx, 'set', 'ip', name, 'off');
   });
-  on(CONFIG, 'ip route <วง...>', 'เพิ่ม Static Route: <วง> <mask> <next-hop> [distance]', (cx, p) => setRoute(cx, p['วง'], false));
+  on(CONFIG, 'ip route <วง...>', 'เพิ่ม Static Route: <วง> <mask> <next-hop> [distance] [track <เลข>]', (cx, p) => setRoute(cx, p['วง'], false));
   on(CONFIG, 'no ip route <วง...>', 'ลบ Static Route', (cx, p) => setRoute(cx, p['วง'], true));
   on(CONFIG, 'ipv6 route <วง...>', 'เพิ่ม Static Route: <วง>/<prefix> <next-hop>', (cx, p) => setRoute6(cx, p['วง'], false), 'router');
   on(CONFIG, 'no ipv6 route <วง...>', 'ลบ Static Route ของ IPv6', (cx, p) => setRoute6(cx, p['วง'], true), 'router');
-  on(CONFIG, 'router ospf', 'แลกเส้นทางด้วย OSPF', (cx) => useRouting(cx, 'ospf'));
-  on(CONFIG, 'router ospf <เลข>', 'แลกเส้นทางด้วย OSPF', (cx) => useRouting(cx, 'ospf'));
-  on(CONFIG, 'router rip', 'แลกเส้นทางด้วย RIP', (cx) => useRouting(cx, 'rip'));
-  const stopRouting = (kind) => (cx) => (cx.dev.routing === kind ? update(cx, { routing: '' }) : fail(`ยังไม่ได้เปิด ${kind.toUpperCase()}`));
-  on(CONFIG, 'no router ospf', 'เลิกใช้ OSPF', stopRouting('ospf'));
-  on(CONFIG, 'no router ospf <เลข>', 'เลิกใช้ OSPF', stopRouting('ospf'));
-  on(CONFIG, 'no router rip', 'เลิกใช้ RIP', stopRouting('rip'));
-  function useRouting(cx, kind) {
-    if (cx.dev.routing && cx.dev.routing !== kind) cx.print(`เปลี่ยนจาก ${cx.dev.routing.toUpperCase()} เป็น ${kind.toUpperCase()} (NetLab ใช้ได้ทีละแบบ)`);
-    if (cx.dev.routing !== kind) update(cx, { routing: kind });
-    cx.session.mode = 'router';
+  // โปรโตคอลหลักใช้กับทุกพอร์ต ถ้าเปิดตัวที่สองจะใช้เฉพาะพอร์ตที่เลือกด้วย network หรือ ip router
+  const ROUTER_NAMES = { ospf: ['router ospf', 'router ospf <เลข>'], rip: ['router rip'], eigrp: ['router eigrp <AS>'] };
+  function useRouting(cx, kind, p, selected) {
+    if (kind === 'eigrp' && p.AS !== String(cx.dev.rt.as)) routing(cx, 'eigrpas', [p.AS]);
+    if (!cx.dev.routing && !selected) update(cx, { routing: kind });
+    if (cx.dev.routing && cx.dev.routing !== kind && !NL.Routing.protocolsOf(cx.net, cx.dev).includes(kind)) cx.print(`เครื่องนี้ใช้ ${cx.dev.routing.toUpperCase()} เป็นหลักอยู่ พอร์ตที่จะใช้ ${kind.toUpperCase()} ให้เลือกด้วย network <วง> <wildcard> (ถ้าจะเปลี่ยนทั้งเครื่อง พิมพ์ no router ${cx.dev.routing} ก่อน)`);
+    Object.assign(cx.session, { mode: 'router', proto: kind });
   }
-  on('router', 'network <วง...>', 'กำหนด Area: <วง> <wildcard> area <เลข>', async (cx, p) => {
-    const [net, wildcard, word, value, extra] = p['วง'].toLowerCase().split(/\s+/);
-    if (word === undefined) {
+  for (const [kind, patterns] of Object.entries(ROUTER_NAMES)) {
+    const name = kind.toUpperCase();
+    for (const pattern of patterns) {
+      on(CONFIG, pattern, `แลกเส้นทางด้วย ${name}`, (cx, p) => useRouting(cx, kind, p, false));
+      if (pattern !== 'router ospf') on(CONFIG, `${pattern} selected-interfaces`, `แลกเส้นทางด้วย ${name} เฉพาะพอร์ตที่ตั้ง ip router ไว้`, (cx, p) => useRouting(cx, kind, p, true));
+      on(CONFIG, `no ${pattern}`, `เลิกใช้ ${name}`, (cx) => (NL.Routing.uses(cx.net, cx.dev, kind) ? NL.Routing.stop(cx.net, cx.dev, kind) : fail(`ยังไม่ได้เปิด ${name}`)));
+    }
+  }
+  /** วงแบบดั้งเดิมเมื่อไม่ได้พิมพ์ wildcard เช่น 10.0.0.0 คือ /8 */
+  const classMask = (ip) => ['255.0.0.0', '255.255.0.0', '255.255.255.0'][[128, 192, 256].findIndex((x) => Number(ip.split('.')[0]) < x)];
+  on('router', 'network <วง...>', 'พอร์ตในวงนี้ใช้โปรโตคอลนี้: <วง> [wildcard] [area <เลข>]', async (cx, p) => {
+    const kind = cx.session.proto || cx.dev.routing;
+    const words = p['วง'].toLowerCase().split(/\s+/);
+    const at = words.indexOf('area');
+    const value = at < 0 ? undefined : words[at + 1];
+    const [net, wildcard, extra] = at < 0 ? words : words.slice(0, at);
+    if (at < 0 && kind === cx.dev.routing && !cx.net.ifaces(cx.dev).some((x) => x.igp)) {
       cx.print('NetLab ประกาศทุกวงที่ต่อตรงให้เอง จึงไม่ต้องใช้ network');
       return;
     }
-    if (cx.dev.routing !== 'ospf') fail('area ใช้กับ OSPF เท่านั้น');
-    const mask = NL.parseIp(wildcard) === null ? '' : wild(wildcard);
-    if (word !== 'area' || extra !== undefined || NL.parseIp(net) === null || !NL.isValidRouteMask(mask)) fail('วิธีใช้: network <วง> <wildcard> area <เลข> เช่น network 10.0.0.0 0.0.0.255 area 1');
-    const area = number(value || '', 0, NL.MAX_AREA, 'Area');
+    if (at >= 0 && kind !== 'ospf') fail('area ใช้กับ OSPF เท่านั้น');
+    const mask = wildcard === undefined && at < 0 && NL.parseIp(net) !== null ? classMask(net) : NL.parseIp(wildcard) === null ? '' : wild(wildcard);
+    if (extra !== undefined || (at >= 0 && words.length > at + 2) || NL.parseIp(net) === null || !NL.isValidRouteMask(mask)) fail('วิธีใช้: network <วง> <wildcard> area <เลข> เช่น network 10.0.0.0 0.0.0.255 area 1');
+    const area = at < 0 ? null : number(value || '', 0, NL.MAX_AREA, 'Area');
     const hits = cx.net.ifaces({ ...cx.dev, layer3: true }).filter((x) => x.ip && NL.sameSubnet(x.ip, net, mask));
-    for (const x of hits) await old(cx, 'set', 'area', x.name, area);
+    for (const x of hits) {
+      if (NL.Routing.protocolOf(cx.dev, x) !== kind) routing(cx, 'igp', [x.name, kind === cx.dev.routing ? 'auto' : kind]);
+      if (area !== null) await old(cx, 'set', 'area', x.name, area);
+    }
     if (!hits.length) cx.print('ไม่มีพอร์ตที่ IP อยู่ในวงนี้ ตั้ง IP ให้พอร์ตก่อน');
   });
+  const protoOf = (cx) => (cx.session.mode === 'bgp' ? 'bgp' : cx.session.proto || cx.dev.routing);
+  const needOspf = (cx) => protoOf(cx) === 'ospf' || fail('คำสั่งนี้ใช้ใน router ospf เท่านั้น');
+  const FROM = ['connected', 'static', 'rip', 'ospf', 'eigrp', 'bgp'];
+  function redistribute(cx, text, remove) {
+    const words = text.toLowerCase().split(/\s+/).filter((x) => x !== 'subnets');
+    const from = words.shift();
+    if (!FROM.includes(from)) fail(`วิธีใช้: redistribute ${FROM.join('|')} [เลข] [metric <เลข>]`);
+    if (/^\d+$/.test(words[0] || '')) words.shift(); // เลข Process หรือ AS ของที่มา NetLab มีได้ชุดเดียว
+    if (words.length && words[0] !== 'metric') fail(`ไม่รู้จัก “${words[0]}” หลัง redistribute ${from}`);
+    const metric = words.length ? ['metric', words[1] || ''] : [];
+    if (words.length > 2 && !(protoOf(cx) === 'eigrp' && words.length === 6)) fail(protoOf(cx) === 'eigrp' ? 'metric ของ EIGRP เขียนแบบ metric 100000 100 255 1 1500 (NetLab ใช้ตัวแรกคือ Bandwidth ส่วน Delay ใช้ 100)' : 'วิธีใช้: metric <เลข>');
+    routing(cx, 'redistribute', [from, 'to', protoOf(cx), ...(remove ? [] : metric)], remove);
+  }
+  on('router bgp', 'redistribute <ที่มา...>', `นำเส้นทางจากที่อื่นมาประกาศ: ${FROM.join(', ')} [metric <เลข>]`, (cx, p) => redistribute(cx, p['ที่มา'], false));
+  on('router bgp', 'no redistribute <ที่มา...>', 'เลิกนำเส้นทางจากที่นั้นมาประกาศ', (cx, p) => redistribute(cx, p['ที่มา'], true));
+  on('router', 'default-information originate', 'แจก Default Route ให้ Router อื่น (เครื่องนี้ต้องมี Default Route)', (cx) => routing(cx, 'redistribute', ['default', 'to', protoOf(cx)]));
+  on('router', 'default-information originate metric <เลข>', 'แจก Default Route พร้อมกำหนด metric', (cx, p) => routing(cx, 'redistribute', ['default', 'to', protoOf(cx), 'metric', p['เลข']]));
+  on('router', 'default-information originate metric <เลข> <เพิ่มเติม...>', 'รูปแบบของ EIGRP: <bandwidth> 100 255 1 1500', (cx, p) => routing(cx, 'redistribute', ['default', 'to', protoOf(cx), 'metric', p['เลข']]));
+  on('router', 'no default-information originate', 'เลิกแจก Default Route', (cx) => routing(cx, 'redistribute', ['default', 'to', protoOf(cx)], true));
+  on('router', 'router-id <ip>', 'หมายเลขประจำ Router ใช้ตัดสิน DR เมื่อ Priority เท่ากัน', (cx, p) => routing(cx, 'routerid', [p.ip]));
+  on('router', 'no router-id', 'ใช้ IP สูงสุดของเครื่องแทน', (cx) => routing(cx, 'routerid', ['off']));
+  on('router', 'area <เลข> stub', 'Area นี้ไม่รับวงจากนอก OSPF ใช้ Default Route แทน (ตั้งทุก Router ใน Area)', (cx, p) => needOspf(cx) && routing(cx, 'stub', [p['เลข']]));
+  on('router', 'area <เลข> stub no-summary', 'Totally Stub: ไม่รับวงของ Area อื่นด้วย (ตั้งที่ ABR)', (cx, p) => needOspf(cx) && routing(cx, 'stub', [p['เลข'], 'total']));
+  on('router', 'no area <เลข> stub', 'กลับเป็น Area ปกติ', (cx, p) => needOspf(cx) && routing(cx, 'stub', [p['เลข']], true));
+  const rangeWords = (p) => {
+    if (!NL.isValidRouteMask(p.mask)) fail('Subnet Mask ไม่ถูกต้อง');
+    return [`${ip4(p['วง'], 'วง')}/${NL.prefixLength(p.mask)}`];
+  };
+  on('router', 'area <เลข> range <วง> <mask>', 'รวมวงของ Area นี้เป็นวงเดียวก่อนประกาศข้าม Area (ตั้งที่ ABR)', (cx, p) => needOspf(cx) && routing(cx, 'range', [p['เลข'], ...rangeWords(p)]));
+  on('router', 'no area <เลข> range <วง> <mask>', 'เลิกรวมวงนี้', (cx, p) => needOspf(cx) && routing(cx, 'range', [p['เลข'], ...rangeWords(p)], true));
+
+  // ค่าของ Routing ที่พอร์ต
+  const ROUTED = 'svi rport rsub rtun';
+  const setIgp = (value) => each((cx, name, p) => {
+    if (value === 'eigrp' && p.AS !== String(cx.dev.rt.as)) routing(cx, 'eigrpas', [p.AS]);
+    routing(cx, 'igp', [name, value]);
+  });
+  on(ROUTED, 'ip router ospf <เลข>', 'พอร์ตนี้ใช้ OSPF แม้ตัวหลักของเครื่องเป็นแบบอื่น', setIgp('ospf'));
+  on(ROUTED, 'ip router eigrp <AS>', 'พอร์ตนี้ใช้ EIGRP แม้ตัวหลักของเครื่องเป็นแบบอื่น', setIgp('eigrp'));
+  on(ROUTED, 'ip router rip', 'พอร์ตนี้ใช้ RIP แม้ตัวหลักของเครื่องเป็นแบบอื่น', setIgp('rip'));
+  on(ROUTED, 'ip router none', 'พอร์ตนี้ไม่แลกเส้นทางและไม่ประกาศวง', setIgp('off'));
+  on(ROUTED, 'no ip router', 'ใช้ตามตัวหลักของเครื่อง', setIgp('auto'));
+  on(ROUTED, 'ip ospf priority <เลข>', 'Priority ในการเลือก DR (0 = ไม่เป็น DR)', each((cx, name, p) => routing(cx, 'ospfpriority', [name, p['เลข']])));
+  on(ROUTED, 'no ip ospf priority', 'Priority กลับเป็น 1', each((cx, name) => routing(cx, 'ospfpriority', [name, 1])));
+  on(ROUTED, 'ip ospf message-digest-key <เลข> md5 <รหัส>', 'รหัสยืนยันเพื่อนบ้าน ต้องตรงกันทั้งสองฝั่ง (อย่าใช้รหัสจริง)', each((cx, name, p) => routing(cx, 'ospfkey', [name, p['รหัส']])));
+  on(ROUTED, 'no ip ospf message-digest-key <เลข>', 'เลิกใช้รหัสยืนยัน', each((cx, name) => routing(cx, 'ospfkey', [name, 'off'])));
+  for (const head of ['ip summary-address', 'ip summary-address rip', 'ip summary-address eigrp <AS>']) {
+    on(ROUTED, `${head} <วง> <mask>`, 'รวมวงย่อยเป็นวงเดียวก่อนประกาศออกพอร์ตนี้ (RIP และ EIGRP)', each((cx, name, p) => routing(cx, 'summary', [name, ...rangeWords(p)])));
+    on(ROUTED, `no ${head} <วง> <mask>`, 'เลิกรวมวงนี้', each((cx, name, p) => routing(cx, 'summary', [name, ...rangeWords(p)], true)));
+  }
+
+  // GRE Tunnel
+  const setTunnel = (word, read) => each((cx, name, p) => routing(cx, 'tunnel', [name.slice(6), word, read(cx, p)]));
+  on('rtun', 'tunnel source <พอร์ต...>', 'พอร์ตจริงที่เป็นต้นอุโมงค์', setTunnel('from', (cx, p) => interfaces(cx.dev, p['พอร์ต'], false)[0]));
+  on('rtun', 'tunnel destination <ip>', 'IP ของ Router อีกฝั่งที่เป็นปลายอุโมงค์', setTunnel('to', (cx, p) => p.ip));
+  on('rtun', 'tunnel mode gre ip', 'NetLab ใช้ GRE เสมอ', () => {});
+  on('rtun', 'ip ospf cost <เลข>', 'Cost ของอุโมงค์ (ปกติ 1000)', setTunnel('cost', (cx, p) => p['เลข']));
+  on('rtun', 'no ip ospf cost', 'Cost กลับเป็นค่าปกติ', setTunnel('cost', () => NL.Routing.TUNNEL_COST));
+
+  // IP SLA
+  const slaId = (p) => number(p['เลข'], 1, 255, 'เลข IP SLA');
+  on(CONFIG, 'ip sla <เลข>', 'ตรวจว่ายังไปถึงปลายทางหรือไม่', (cx, p) => {
+    if (!cx.dev.rt.slas.some((x) => x.id === slaId(p))) routing(cx, 'sla', [slaId(p)]);
+    Object.assign(cx.session, { mode: 'sla', targets: [String(slaId(p))] });
+  });
+  on('sla', 'icmp-echo <ip>', 'IP ที่ใช้ตรวจ', (cx, p) => routing(cx, 'sla', [cx.session.targets[0], p.ip]));
+  on(CONFIG, 'no ip sla <เลข>', 'ลบ IP SLA', (cx, p) => routing(cx, 'sla', [slaId(p)], true));
+  on(CONFIG, 'ip sla schedule <เลข> <เวลา...>', 'NetLab ตรวจตลอดเวลาอยู่แล้ว', () => {});
+  on(CONFIG, 'track <เลข> ip sla <sla> <แบบ...>', 'NetLab ใช้เลข IP SLA เป็นเลข track ได้เลย', (cx, p) => p['เลข'] === p.sla || fail(`NetLab ใช้เลขเดียวกันทั้งสองที่ พิมพ์ track ${p.sla} ต่อท้าย ip route ได้เลย`));
+
+  // Policy Routing  รอจนมี set ip next-hop จึงเริ่มใช้
+  const saveMap = (cx, change) => {
+    const draft = { ...cx.session.draft, ...change };
+    if (draft.via) routing(cx, 'policy', Object.entries(draft).flatMap(([key, value]) => (key === 'seq' ? [value] : [key, value])));
+    cx.session.draft = draft;
+  };
+  on(CONFIG, 'route-map <ชื่อ> permit <เลข>', 'เลือกเส้นทางตามเงื่อนไข แทนตาราง Routing', (cx, p) => {
+    const seq = number(p['เลข'], 1, 9999, 'ลำดับ');
+    const x = cx.dev.rt.policies.find((y) => y.seq === seq);
+    const side = (ip, mask) => `${ip}/${NL.prefixLength(mask)}`;
+    const now = x ? { via: x.via, ...(x.port ? { in: x.port } : {}), ...(x.srcMask === '0.0.0.0' ? {} : { from: side(x.src, x.srcMask) }), ...(x.dstMask === '0.0.0.0' ? {} : { to: side(x.dst, x.dstMask) }), proto: x.proto } : {};
+    Object.assign(cx.session, { mode: 'rmap', targets: [], draft: { seq, ...now } });
+  });
+  on(CONFIG, 'no route-map <ชื่อ> permit <เลข>', 'ลบลำดับนี้', (cx, p) => routing(cx, 'policy', [p['เลข']], true));
+  on('rmap', 'match interface <พอร์ต...>', 'เฉพาะที่เข้ามาทางพอร์ตนี้', (cx, p) => saveMap(cx, { in: interfaces(cx.dev, p['พอร์ต'], false)[0] }));
+  on('rmap', 'match source <วง> <wildcard>', 'เฉพาะที่มาจากวงนี้', (cx, p) => saveMap(cx, { from: spanOf(p) }));
+  on('rmap', 'match destination <วง> <wildcard>', 'เฉพาะที่ไปวงนี้', (cx, p) => saveMap(cx, { to: spanOf(p) }));
+  on('rmap', 'match protocol <ชนิด>', `เฉพาะชนิดนี้: ${NL.ACL_KINDS.join(', ')}`, (cx, p) => saveMap(cx, { proto: p['ชนิด'].toLowerCase() }));
+  on('rmap', 'set ip next-hop <ip>', 'Router ตัวถัดไปที่ให้ส่งไป', (cx, p) => saveMap(cx, { via: p.ip }));
+
   const passive = (value) => async (cx, p) => {
     for (const name of interfaces(cx.dev, p['พอร์ต'], true)) await old(cx, 'set', 'passive', name, value);
   };
@@ -870,8 +1006,8 @@
   on('crypto', 'set pre-shared-key <กุญแจ>', 'กุญแจที่ต้องตรงกันทั้งสองฝั่ง', setMap('secret', (p) => p['กุญแจ']));
   on('crypto', 'match local <วง> <wildcard>', 'วงฝั่งนี้ที่ต้องเข้าอุโมงค์', setMap('local', spanOf));
   on('crypto', 'match remote <วง> <wildcard>', 'วงอีกฝั่งที่อยู่ปลายอุโมงค์', setMap('remote', spanOf));
-  on('rport rsub', 'zone-member security <ชื่อ>', 'ใส่พอร์ตนี้ใน Zone', each((cx, name, p) => old(cx, 'set', 'zone', name, p['ชื่อ'])));
-  for (const words of ['no zone-member security', 'no zone-member security <ชื่อ>']) on('rport rsub', words, 'เอาพอร์ตออกจาก Zone', each((cx, name) => old(cx, 'set', 'zone', name, 'off')));
+  on('rport rsub rtun', 'zone-member security <ชื่อ>', 'ใส่พอร์ตนี้ใน Zone', each((cx, name, p) => old(cx, 'set', 'zone', name, p['ชื่อ'])));
+  for (const words of ['no zone-member security', 'no zone-member security <ชื่อ>']) on('rport rsub rtun', words, 'เอาพอร์ตออกจาก Zone', each((cx, name) => old(cx, 'set', 'zone', name, 'off')));
 
   // IPv6
   const useRouting6 = (cx) => {
@@ -937,19 +1073,19 @@
   on(PORTS, 'no shutdown', 'เปิดพอร์ต', setPort('up'));
   on(PORTS, 'description <ข้อความ...>', 'คำอธิบายพอร์ต', setPort('desc', (p) => p['ข้อความ']));
   on(PORTS, 'no description', 'ล้างคำอธิบาย', setPort('desc'));
-  on('svi rport rsub', 'ip address <ที่อยู่...>', 'IP ของพอร์ต: <ip> <mask>', (cx, p) => {
+  on('svi rport rsub rtun', 'ip address <ที่อยู่...>', 'IP ของพอร์ต: <ip> <mask>', (cx, p) => {
     if (cx.session.targets.length > 1) fail('ตั้ง IP ได้ทีละพอร์ต');
     return old(cx, 'set', 'ip', cx.session.targets[0], cidr(p['ที่อยู่']));
   });
   on('sport', 'ip address <ที่อยู่...>', 'ใช้กับ interface vlan', () => fail('พอร์ตของ Switch ตั้ง IP ไม่ได้ ให้ตั้งที่ VLAN เช่น interface vlan 10'));
-  on('svi rport rsub', 'no ip address', 'ล้าง IP', each((cx, name) => old(cx, 'set', 'ip', name, 'off')));
+  on('svi rport rsub rtun', 'no ip address', 'ล้าง IP', each((cx, name) => old(cx, 'set', 'ip', name, 'off')));
   on('svi rport rsub', 'ip helper-address <ip>', 'DHCP Relay ไปหา DHCP Server', each((cx, name, p) => old(cx, 'set', 'relay', name, p.ip)));
   on('svi rport rsub', 'no ip helper-address', 'เลิกใช้ DHCP Relay', each((cx, name) => old(cx, 'set', 'relay', name, 'off')));
   const areaOf = (value) => number(value, 0, NL.MAX_AREA, 'Area');
-  on('svi rport rsub', 'ip ospf <เลข> area <area>', 'Area ของ OSPF', each((cx, name, p) => old(cx, 'set', 'area', name, areaOf(p.area))));
-  on('svi rport rsub', 'no ip ospf <เลข> area', 'กลับไป Area 0', each((cx, name) => old(cx, 'set', 'area', name, 0)));
-  on('svi rport rsub', 'ip ospf passive-interface', 'ประกาศวงของพอร์ตนี้ แต่ไม่คุยกับใครทางพอร์ตนี้', each((cx, name) => old(cx, 'set', 'passive', name, 'on')));
-  on('svi rport rsub', 'no ip ospf passive-interface', 'กลับมาคุยทางพอร์ตนี้', each((cx, name) => old(cx, 'set', 'passive', name, 'off')));
+  on('svi rport rsub rtun', 'ip ospf <เลข> area <area>', 'Area ของ OSPF', each((cx, name, p) => old(cx, 'set', 'area', name, areaOf(p.area))));
+  on('svi rport rsub rtun', 'no ip ospf <เลข> area', 'กลับไป Area 0', each((cx, name) => old(cx, 'set', 'area', name, 0)));
+  on('svi rport rsub rtun', 'ip ospf passive-interface', 'ประกาศวงของพอร์ตนี้ แต่ไม่คุยกับใครทางพอร์ตนี้', each((cx, name) => old(cx, 'set', 'passive', name, 'on')));
+  on('svi rport rsub rtun', 'no ip ospf passive-interface', 'กลับมาคุยทางพอร์ตนี้', each((cx, name) => old(cx, 'set', 'passive', name, 'off')));
 
   // Gateway สำรอง: HSRP ใช้คำว่า standby ส่วน VRRP ใช้ vrrp ซึ่งเปิด Preempt ให้เองตั้งแต่แรก
   const slot = (dev, name) => (name.startsWith('vlan') ? dev.svis.find((x) => 'vlan' + x.vlan === name) : name.includes('.') ? portOf(dev, name.split('.')[0]).subs.find((x) => String(x.vlan) === name.split('.')[1]) : portOf(dev, name));
@@ -976,7 +1112,7 @@
     add('no $ <กลุ่ม> ip', 'ล้าง IP ร่วม', () => ({ ip: '' }));
     on('svi rport rsub', `no ${word} <กลุ่ม>`, 'ออกจากกลุ่ม', dropStandby);
   }
-  on('svi rsub', 'no shutdown', 'เปิดอยู่เสมอ', () => {});
+  on('svi rsub rtun', 'no shutdown', 'เปิดอยู่เสมอ', () => {});
   on('rport rsub', 'ip nat inside', 'ฝั่งภายในของ NAT', each((cx, name) => old(cx, 'set', 'nat', name, 'inside')));
   on('rport rsub', 'ip nat outside', 'ฝั่งภายนอกของ NAT', each((cx, name) => old(cx, 'set', 'nat', name, 'outside')));
   for (const words of ['no ip nat', 'no ip nat inside', 'no ip nat outside']) on('rport rsub', words, 'เลิกใช้ NAT ที่พอร์ตนี้', each((cx, name) => old(cx, 'set', 'nat', name, 'off')));
@@ -1211,6 +1347,7 @@
 
   /** คำอธิบายของคำที่ยังต้องพิมพ์ต่อ */
   const GROUPS = {
+    redistribute: 'นำเส้นทางจากที่อื่นมาประกาศ', 'default-information': 'แจก Default Route', area: 'ค่าของ Area', tunnel: 'อุโมงค์ GRE', sla: 'ตรวจว่ายังไปถึงปลายทาง', 'route-map': 'เลือกเส้นทางตามเงื่อนไข', 'summary-address': 'รวมวงก่อนประกาศ', eigrp: 'EIGRP', 'message-digest-key': 'รหัสยืนยันเพื่อนบ้าน',
     encryption: 'ความปลอดภัยของ Wi-Fi', 'radius-server': 'RADIUS Server ของ 802.1X', host: 'IP ของ Server', key: 'กุญแจร่วม', pool: 'ช่วง IP ที่แจก',
     username: 'ผู้ใช้ของเครื่องนี้', line: 'การเข้าจากเครื่องอื่น', vty: 'สาย SSH และ Telnet', transport: 'วิธีเข้าที่อนุญาต', input: 'วิธีเข้าที่อนุญาต', aaa: 'ตรวจผู้ใช้กับ Server กลาง', 'radius-server': 'RADIUS Server', 'tacacs-server': 'TACACS+ Server',
     logging: 'บันทึกเหตุการณ์ (Syslog)', ntp: 'เทียบเวลา', 'snmp-server': 'ให้ดูและแก้ค่าด้วย SNMP', community: 'รหัสของ SNMP', banner: 'ข้อความก่อนเข้าเครื่อง', key: 'กุญแจของ SSH', enable: 'รหัสของคำสั่ง enable', ssh: 'เข้าเครื่องอื่นแบบเข้ารหัส',
@@ -1294,7 +1431,10 @@
       return;
     }
     let best = null;
-    for (const [i, list] of tablesFor(dev, session.mode).entries()) {
+    const tables = tablesFor(dev, session.mode);
+    const exact = (list) => list.some((x) => x.tokens[0].word === first.text.toLowerCase());
+    for (const [i, list] of tables.entries()) {
+      if (i === 0 && tables.length > 1 && !exact(list) && exact(tables[1])) continue; // พิมพ์เต็มคำของโหมด config เช่น router ไม่ใช่คำย่อของ router-id
       const found = parse(list, raw);
       if (found.hit) {
         if (i > 0) session.mode = 'config';
@@ -1305,7 +1445,7 @@
     }
     // ดูว่าเป็นคำสั่งของโหมด enable ที่พิมพ์ผิดที่หรือไม่
     if (/^(sh|sho|show|ping|copy|write|wr|reload)$/i.test(first.text)) fail(`% คำสั่งนี้อยู่ในโหมด enable ใช้ do ${raw.trim()} หรือพิมพ์ end ก่อน`);
-    const elsewhere = best.depth === 0 && ['sport', 'svi', 'rport', 'rsub', 'vlan', 'acl', 'router', 'bgp', 'router6', 'zpair', 'crypto', 'vty'].some((mode) => parse(listFor(dev, mode), raw).hit);
+    const elsewhere = best.depth === 0 && ['sport', 'svi', 'rport', 'rsub', 'rtun', 'vlan', 'acl', 'router', 'bgp', 'sla', 'rmap', 'router6', 'zpair', 'crypto', 'vty'].some((mode) => parse(listFor(dev, mode), raw).hit);
     fail(elsewhere ? `% “${raw.trim()}” ต้องเข้าโหมดย่อยก่อน เช่น interface ${dev.ports[0].name}` : best.problem);
   }
 
@@ -1314,6 +1454,7 @@
   function isLegacy(session, raw) {
     const [first, second] = wordsOf(raw).map((x) => x.text.toLowerCase());
     if (!LEGACY.includes(first)) return false;
+    if (session.mode === 'rmap' && /^set\s+ip\s+n/i.test(raw.trim())) return false;
     return !(session.mode === 'crypto' && first === 'set' && (!second || 'peer'.startsWith(second) || 'pre-shared-key'.startsWith(second)));
   }
   const SHARED = ['show', 'clear', 'ping', 'tracert', 'help', '?'];
@@ -1440,7 +1581,7 @@
     return raw.slice(0, raw.length - partial.length) + shared + (words.length === 1 ? ' ' : '');
   }
 
-  const SUFFIX = { exec: '>', priv: '#', config: '(config)#', sport: '(config-if)#', svi: '(config-if)#', rport: '(config-if)#', rsub: '(config-subif)#', vlan: '(config-vlan)#', router: '(config-router)#', bgp: '(config-router)#', acl: '(config-acl)#', acl6: '(config-acl)#', router6: '(config-router)#', zpair: '(config-sec-zone-pair)#', crypto: '(config-crypto-map)#', vty: '(config-line)#' };
+  const SUFFIX = { exec: '>', priv: '#', config: '(config)#', sport: '(config-if)#', svi: '(config-if)#', rport: '(config-if)#', rsub: '(config-subif)#', rtun: '(config-if)#', sla: '(config-ip-sla)#', rmap: '(config-route-map)#', vlan: '(config-vlan)#', router: '(config-router)#', bgp: '(config-router)#', acl: '(config-acl)#', acl6: '(config-acl)#', router6: '(config-router)#', zpair: '(config-sec-zone-pair)#', crypto: '(config-crypto-map)#', vty: '(config-line)#' };
   const prompt = (dev, session) => (session.ask ? session.ask.text : dev.name + (session.targets.length > 1 && session.mode === 'sport' ? '(config-if-range)#' : SUFFIX[session.mode]));
 
   /* ------------------------------------------------------------------ */

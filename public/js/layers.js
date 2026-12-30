@@ -73,8 +73,8 @@
   function routingRows(f) {
     if (!f.routing) return [];
     return [
-      [f.kind, f.routing.op.toUpperCase()], ...(f.kind === 'OSPF' ? [['Area', String(f.routing.area)]] : []),
-      ...f.routing.routes.map((x) => [`${x.dest}/${x.mask ? NL.prefixLength(x.mask) : x.prefix}`, f.kind === 'BGP' ? `ผ่าน AS ${x.path.join(' ')}` : `${f.kind === 'RIP' ? 'Hop' : 'Cost'} ${x.metric}`]),
+      [f.kind, f.routing.op.toUpperCase()], ...(f.kind === 'EIGRP' ? [['AS', String(f.routing.as)]] : []), ...(f.routing.auth ? [['รหัสยืนยัน', 'แนบค่า MD5 มาด้วย']] : []), ...(f.kind === 'OSPF' ? [['Area', String(f.routing.area)]] : []),
+      ...f.routing.routes.map((x) => [`${x.dest}/${x.mask ? NL.prefixLength(x.mask) : x.prefix}`, f.kind === 'BGP' ? `ผ่าน AS ${x.path.join(' ')}` : `${{ RIP: 'Hop', EIGRP: 'Metric' }[f.kind] || 'Cost'} ${x.metric}`]),
     ];
   }
 
@@ -84,6 +84,7 @@
     return [['ชื่อที่ถาม', f.dns.name], ...plain, ...NL.Apps.dnsRows(f.dns)];
   }
 
+  const greRows = (f) => (f.gre ? [['ข้างใน', NL.describeFrame(f.gre.inner)], ['ต้นทางข้างใน', f.gre.inner.ip.src], ['ปลายทางข้างใน', f.gre.inner.ip.dst], ['การเข้ารหัส', 'ไม่มี เครื่องระหว่างทางอ่านได้']] : []);
   const httpRows = (f) => (f.http ? [['HTTP', f.http.op === 'request' ? 'GET /' : '200 OK']] : []);
 
   /** เฟรมที่ไม่มี IP: ARP, CDP, LLDP และ 802.1X  คืนแถวของโปรโตคอลนั้น หรือ null */
@@ -96,7 +97,7 @@
     if (linkRows(f)) return [...rows, ...linkRows(f)];
     return [
       ...rows, ...ipRows(f), ...(NL.Mgmt.KINDS[f.kind] ? NL.Mgmt.details(f) : []), ...(f.app ? NL.Apps.details(f) : []), ...icmpRows(f), ...dhcpRows(f),
-      ...(f.kind === 'ESP' ? [['ข้างใน', 'เข้ารหัสไว้ทั้งแพ็กเก็ต เครื่องระหว่างทางไม่เห็น IP และเนื้อหาจริง']] : []),
+      ...(f.kind === 'ESP' ? [['ข้างใน', 'เข้ารหัสไว้ทั้งแพ็กเก็ต เครื่องระหว่างทางไม่เห็น IP และเนื้อหาจริง']] : []), ...greRows(f),
       ...tcpRows(f), ...httpRows(f), ...tlsRows(f), ...ndpRows(f), ...routingRows(f), ...dnsRows(f),
     ];
   }
@@ -109,7 +110,7 @@
     if (f.kind === 'ARP') return `ARP ${f.arp.op} ${f.arp.senderMac} ${f.arp.senderIp} ${f.arp.targetIp}`;
     if (f.near) return `${f.kind} ${f.src}`;
     if (f.eap) return `${f.kind} ${f.eap.id} ${f.eap.op}`;
-    const part = f.icmp ? `${f.icmp.type} ${f.icmp.seq}` : f.tcp ? `${f.tcp.dir} ${f.tcp.flags} ${f.tcp.seq} ${f.tcp.retry || 0}` : f.dhcp ? f.dhcp.op : f.dhcp6 ? f.dhcp6.op : f.dns ? f.dns.op : f.mg ? f.mg.op : `${f.ip.src} ${f.ip.dst}`;
+    const part = f.icmp ? `${f.icmp.type} ${f.icmp.seq}` : f.tcp ? `${f.tcp.dir} ${f.tcp.flags} ${f.tcp.seq} ${f.tcp.retry || 0}` : f.dhcp ? f.dhcp.op : f.dhcp6 ? f.dhcp6.op : f.dns ? f.dns.op : f.mg ? f.mg.op : f.gre ? identity(f.gre.inner) : `${f.ip.src} ${f.ip.dst}`;
     return `${f.kind} ${NL.conversationId(f) || ''} ${part}`;
   }
 
@@ -153,6 +154,8 @@
   /** โปรโตคอลที่ IP ห่ออยู่ [เลข, ชื่อ] */
   function carried(f) {
     if (f.kind === 'ESP') return [50, 'ESP'];
+    if (f.kind === 'GRE') return [47, 'GRE'];
+    if (f.kind === 'EIGRP') return [88, 'EIGRP'];
     if (f.kind === 'OSPF') return [89, 'OSPF'];
     if (f.icmp || f.ndp) return isSix(f) ? [58, 'ICMPv6'] : [1, 'ICMP'];
     return f.tcp || f.kind === 'BGP' || f.kind === 'TACACS' ? [6, 'TCP'] : [17, 'UDP'];
@@ -214,7 +217,8 @@
       layers.push({ n: 3, proto: isSix(f) ? 'IPv6' : 'IPv4', bytes: isSix(f) ? 40 : 20, rows: [...ipRows(f), ['ข้างในเป็น', `${number} (${name})`]] });
       if (f.icmp || f.ndp) layers.push({ n: 3, proto: name, bytes: f.ndp ? 32 : 40, rows: f.ndp ? ndpRows(f) : icmpRows(f) });
       else if (f.kind === 'ESP') layers.push({ n: 3, proto: 'ESP', bytes: 100, rows: [['ข้างใน', 'เข้ารหัสไว้ทั้งแพ็กเก็ต เครื่องระหว่างทางไม่เห็น IP และเนื้อหาจริง']] });
-      else if (f.kind === 'OSPF') layers.push({ n: 3, proto: 'OSPF', bytes: 24 + 20 * f.routing.routes.length, rows: routingRows(f) });
+      else if (f.gre) layers.push({ n: 3, proto: 'GRE', bytes: 24, rows: greRows(f) });
+      else if (f.kind === 'OSPF' || f.kind === 'EIGRP') layers.push({ n: 3, proto: f.kind, bytes: 24 + 20 * f.routing.routes.length, rows: routingRows(f) });
       else if (f.tcp) layers.push({ n: 4, proto: 'TCP', bytes: 20, rows: tcpRows(f) });
       else if (name === 'TCP') layers.push({ n: 4, proto: 'TCP', bytes: 20, rows: [['พอร์ตบริการ', f.kind === 'BGP' ? 179 : NL.Mgmt.PORT.tacacs]] });
       else {
